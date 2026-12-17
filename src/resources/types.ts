@@ -46,12 +46,7 @@ export type PaymentStatus =
  * carry — and conflating them is what produced the bug below.
  */
 export type TransactionOperation =
-  | 'authorize'
-  | 'charge'
-  | 'capture'
-  | 'void'
-  | 'release'
-  | 'refund'
+  'authorize' | 'charge' | 'capture' | 'void' | 'release' | 'refund'
 /**
  * Every operation a transaction ROW can carry: the six above plus `dispute` and
  * `close_dispute`, which have their own payer-only routes rather than living

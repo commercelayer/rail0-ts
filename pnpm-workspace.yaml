@@ -14,5 +14,7 @@ allowBuilds:
 # match() would throw, but it runs only for resolve.http.headers rules in a redocly
 # config, which this repo does not have (`pnpm generate` is unaffected). Drop once
 # openapi-typescript moves to a redocly that ships a fixed minimatch.
+# 11.0.10 (2026-12-02): 11.0.1 itself is affected by GHSA-cf2h-pxjq-68xw (high, fixed
+# in 11.0.7) and GHSA-c859-jr93-m5j4 (moderate, fixed in 11.0.8).
 overrides:
-  '@redocly/openapi-core>minimatch': '11.0.1'
+  '@redocly/openapi-core>minimatch': '11.0.10'
