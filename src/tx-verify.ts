@@ -22,14 +22,7 @@ import type { SigningPayload } from './resources/types.js'
 
 /** The eight RAIL0 entry points, by the gateway's wire name for the operation. */
 export type Rail0Operation =
-  | 'authorize'
-  | 'charge'
-  | 'capture'
-  | 'void'
-  | 'release'
-  | 'refund'
-  | 'dispute'
-  | 'close_dispute'
+  'authorize' | 'charge' | 'capture' | 'void' | 'release' | 'refund' | 'dispute' | 'close_dispute'
 
 /**
  * What the caller independently knows about the transaction it asked the gateway to
