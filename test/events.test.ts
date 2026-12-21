@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Rail0Client } from '../src/client.js'
+import { describeError } from '../src/core/error.js'
 
 const BASE_URL = 'http://localhost:3000'
 
@@ -69,5 +70,16 @@ describe('payments.refundPrepare reason/note', () => {
       reason: 'returned',
       note: 'Item came back',
     })
+  })
+})
+
+describe('milestone error hints', () => {
+  it.each([
+    'unknown_refund_reason',
+    'invalid_refund_note',
+    'invalid_email_notifications',
+    'nonce_conflict',
+  ])('has a hint for %s', (code) => {
+    expect(describeError(code)).toBeTypeOf('string')
   })
 })
