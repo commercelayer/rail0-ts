@@ -38,6 +38,8 @@ export {
 } from './resources/auth.js'
 export { ChainsResource, resolveChain } from './resources/chains.js'
 export { DisputesResource } from './resources/disputes.js'
+export type { ListEventsParams } from './resources/events.js'
+export { EventsResource } from './resources/events.js'
 export { HealthResource } from './resources/health.js'
 export type { PaymentMethodsQuery } from './resources/payment_methods.js'
 export { PaymentMethodsResource } from './resources/payment_methods.js'
@@ -98,6 +100,9 @@ export type {
   // Signing
   EIP712Domain,
   EIP3009Message,
+  EmailNotificationOptions,
+  EmailNotificationTopic,
+  Event,
   EventCallback,
   EventCallbackStatus,
   Health,
@@ -113,6 +118,7 @@ export type {
   PaymentConfig,
   PaymentDetail,
   // Enums
+  PaymentMethodWallet,
   PaymentMode,
   PaymentStatus,
   PaymentWindows,
@@ -128,6 +134,7 @@ export type {
   PayoutStatus,
   PreparePayoutRequest,
   PrepareRequest,
+  RefundReason,
   Session,
   SigningPayload,
   StoredTransactionOperation,

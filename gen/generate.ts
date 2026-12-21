@@ -179,6 +179,20 @@ export type WebhookTopic =
   | 'payouts.failed'
   | 'payout_destinations.verified'
 /**
+ * The topics an account can be EMAILED about (Account.email_notifications): a subset of
+ * WebhookTopic — the events of every payment's normal flow (created, signed, authorized,
+ * charged, captured, voided, released, refunded) are never emailed.
+ */
+export type EmailNotificationTopic = NonNullable<
+  components['schemas']['Account']['email_notifications']
+>[number]
+/**
+ * Why a payee refunds a payment: \`reason\` on refundPrepare, read back as the refund
+ * transaction's \`refund_reason\`. Off-chain, so a plain code (not a bytes32 like a
+ * dispute's reason). Codes are additive: show an unknown one as it is.
+ */
+export type RefundReason = components['schemas']['RefundReason']
+/**
  * \`unverified\` (born so; may receive the proof amount at most), \`verified\` (the merchant
  * attested the venue credited the proof), \`disabled\` (switched off; \`active: true\`
  * restores the verification it had).
@@ -273,11 +287,23 @@ export interface SubmitTransactionRequest {
 export interface SubmitByHashRequest {
   transaction_hash: string
 }
-/** Body for the generic prepare endpoints. amount → capture/refund (human decimal, e.g. "10.50"); signature → refund phase-2; from → release. */
+/** Body for the generic prepare endpoints. amount → capture/refund (human decimal, e.g. "10.50"); signature → refund phase-2; from → release; reason/note → refund. */
 export interface PrepareRequest {
   amount?: string
   signature?: string
   from?: Address
+  /**
+   * Refund only, optional: why the refund is made (a RefundReason). Anything else is 422
+   * \`unknown_refund_reason\`. Off-chain and not signed; validated on both phases but
+   * STORED by phase 2 (the call that carries \`signature\`) — send it there. Ignored by the
+   * other operations.
+   */
+  reason?: RefundReason
+  /**
+   * Refund only, optional: a short note to the payer, read back as the transaction's
+   * \`refund_note\` (422 \`invalid_refund_note\` over 255 characters). Stored by phase 2.
+   */
+  note?: string
 }
 /**
  * Adding a wallet requires a SIWE proof-of-ownership of \`address\`: obtain a
@@ -332,6 +358,13 @@ export interface UpdateAccountRequest {
    * (422 \`invalid_payment_windows\` otherwise).
    */
   refund_ttl?: number | null
+  /**
+   * The events emailed to the account's contact address, as topics: \`[]\` means no mail,
+   * null puts the account back on the default set (\`email_notification_options.default\`).
+   * A topic outside \`email_notification_options.available\` is 422
+   * \`invalid_email_notifications\`. Owner or admin.
+   */
+  email_notifications?: EmailNotificationTopic[] | null
 }
 export interface UpdateWalletRequest {
   label?: string
@@ -619,6 +652,16 @@ export interface Transaction {
   gas_cost?: Uint256String | null
   /** Present for refund prepare phase-1: the EIP-3009 payload for the payee to sign. */
   signing_payload?: SigningPayload | null
+  /**
+   * Refund only: why the payee refunded (the \`reason\` sent on phase 2 of refundPrepare).
+   * Off-chain and visible to both parties; null on every other operation and on a refund
+   * that gave none.
+   */
+  refund_reason?: RefundReason | null
+  /** The English description of \`refund_reason\` (e.g. "Goods returned"); null when there is none. */
+  refund_reason_description?: string | null
+  /** Refund only: the payee's short note to the payer; null when none was given. */
+  refund_note?: string | null
   pending_at?: string | null
   submitted_at?: string | null
   confirmed_at?: string | null
@@ -674,8 +717,23 @@ export interface Account {
   refund_ttl?: number
   /** Whether each window is the account's own, the defaults, and the bounds a new value must fit. */
   payment_windows?: PaymentWindows
+  /**
+   * The events the account is emailed about at its contact address: its own choice, or the
+   * default set when it never chose. An empty array means no mail. Optional only for an
+   * older gateway.
+   */
+  email_notifications?: EmailNotificationTopic[]
+  /** Whether the set is the account's own, the default set, and every topic that can be emailed. */
+  email_notification_options?: EmailNotificationOptions
   created_at?: string
   updated_at?: string
+}
+/** How an account's email notifications are set (Account.email_notification_options). */
+export interface EmailNotificationOptions {
+  /** True when the account chose its own set; false while it is on the default. */
+  custom: boolean
+  default: EmailNotificationTopic[]
+  available: EmailNotificationTopic[]
 }
 /**
  * How an account's payment windows are set (Account.payment_windows): per window, whether
@@ -722,6 +780,26 @@ export interface WalletTokenHolding {
 export interface WalletWithTokens extends Wallet {
   tokens?: WalletTokenHolding[]
 }
+/**
+ * A merchant wallet as a BUYER sees it on the public GET /payment_methods: what a payer
+ * needs to pay into it. No internal \`id\` — a payment names its payee by \`address\` (plus
+ * \`chain_id\` and token), never by wallet id — and no \`deactivated_by\`, since only active
+ * wallets are listed.
+ */
+export interface PaymentMethodWallet {
+  address?: string
+  label?: string | null
+  active?: boolean
+  tokens?: WalletTokenHolding[]
+}
+/**
+ * One event of the account (GET /events), the same body a webhook delivery of it POSTs:
+ * the envelope (\`id\`, \`emitted_at\`, \`topic\`) and the subject under its own key —
+ * \`payment\` + \`transaction\` for a payment event, \`payout\` for a payout event,
+ * \`payout_destination\` for \`payout_destinations.verified\`. A subject that no longer
+ * exists is null. \`id\` is the id of every delivery of the event: dedupe on it.
+ */
+export type Event = components['schemas']['Event']
 export interface Token {
   chain_id?: number
   symbol?: string
@@ -1411,6 +1489,9 @@ export class PaymentsResource {
    * Refund prepare — two-phase EIP-3009 flow.
    * Phase 1: \`{ amount }\` → Transaction carrying a signing_payload for the payee to sign.
    * Phase 2: \`{ amount, signature }\` → the unsigned on-chain refund transaction.
+   * Optional \`reason\` (a RefundReason) and \`note\` (≤ 255 characters) are off-chain and
+   * stored by phase 2: send them there. The transaction reads them back as
+   * \`refund_reason\` / \`refund_reason_description\` / \`refund_note\`.
    */
   refundPrepare(id: Bytes32, body: PrepareRequest, opts?: IdempotentRequest): Promise<Transaction> {
     return this.http.post(path\`/payments/\${id}/refund/prepare\`, body, idempotencyHeader(opts))
@@ -1497,14 +1578,15 @@ import type { Account, UpdateAccountRequest } from './types.js'
 export class AccountsResource {
   constructor(private readonly http: HttpClient) {}
 
-  /** The account's profile: id, name, email, priority_tip, timestamps. */
+  /** The account's profile: id, name, email, priority_tip, payment windows, email notifications, timestamps. */
   get(account_id: string): Promise<Account> {
     return this.http.get(path\`/accounts/\${account_id}\`)
   }
 
   /**
-   * PATCH /accounts/:id — change the account's own \`name\`, \`email\` and/or
-   * \`priority_tip\` (the fee setting of its own transactions).
+   * PATCH /accounts/:id — change the account's own \`name\`, \`email\`, \`priority_tip\`
+   * (the fee setting of its own transactions), payment windows and/or
+   * \`email_notifications\` (which events are emailed; null = back to the default set).
    *
    * At least one field is required (400 otherwise); a name or email another account
    * already holds is a 409. It is a write, so the session's standing matters: a
@@ -1676,7 +1758,7 @@ ${BUILD_QUERY}`
 
 const PAYMENT_METHODS = `${FILE_HEADER}
 import type { HttpClient } from '../core/http.js'
-import type { WalletWithTokens } from './types.js'
+import type { PaymentMethodWallet } from './types.js'
 
 /**
  * Selects the merchant whose payment methods to list. Provide EXACTLY ONE:
@@ -1699,12 +1781,56 @@ export class PaymentMethodsResource {
 
   /**
    * List the merchant's active wallets, each with its active token holdings
-   * nested under \`tokens\` (WalletWithTokens) — the same wallet-centric shape as
-   * WalletsResource.list, but public and scoped by the query. An unknown
-   * account/address yields an empty array. No pagination.
+   * nested under \`tokens\` (PaymentMethodWallet). Public and scoped by the query, so
+   * the shape is the buyer's view: no wallet \`id\` (pay by the wallet's \`address\` as
+   * \`payee\`, with the holding's \`token.chain_id\` and \`token.address\`) and no
+   * \`deactivated_by\`. An unknown account/address yields an empty array. No pagination.
    */
-  list(query: PaymentMethodsQuery): Promise<WalletWithTokens[]> {
+  list(query: PaymentMethodsQuery): Promise<PaymentMethodWallet[]> {
     return this.http.get(\`/payment_methods\${buildQuery(query)}\`)
+  }
+}
+${BUILD_QUERY}`
+
+const EVENTS = `${FILE_HEADER}
+import type { HttpClient } from '../core/http.js'
+import type { Event, PaginatedResponse, WebhookTopic } from './types.js'
+
+export interface ListEventsParams {
+  /**
+   * The id of the last event already handled: the page starts right after it. Omit it to
+   * start from the oldest event kept (or from \`since\`). The previous page's
+   * \`meta.next_cursor\` when one was returned.
+   */
+  after?: string
+  /** Start from the events recorded at or after this time (ISO-8601). For a first call that does not want the backlog. */
+  since?: string
+  /** Only these topics (sent comma-separated). */
+  topic?: WebhookTopic | WebhookTopic[]
+  /** Items per page (capped at 100). */
+  per_page?: number
+}
+
+/**
+ * The account's event feed (GET /events, JWT, own account only): the events the gateway
+ * announces — the webhook topics — as a list to POLL, whether or not a webhook subscribes
+ * to them. Each item is the body a webhook delivery of that event POSTs, with the same
+ * \`id\`, so a consumer that uses both dedupes on it.
+ *
+ * How to poll: keep the \`id\` of the last event handled and pass it as \`after\`. Pages are
+ * OLDEST FIRST. \`meta.next_cursor\` is set when more are waiting (ask again at once with it
+ * as \`after\`); without it the consumer has caught up and asks again later with the id of
+ * the last event it received.
+ *
+ * Events are kept 30 days and appear about two seconds after they happen. The subject is
+ * read when the page is served, so it shows the row as it is now (null if it no longer
+ * exists).
+ */
+export class EventsResource {
+  constructor(private readonly http: HttpClient) {}
+
+  list(params?: ListEventsParams): Promise<PaginatedResponse<Event>> {
+    return this.http.getPaginated(\`/events\${buildQuery(params)}\`)
   }
 }
 ${BUILD_QUERY}`
@@ -2555,6 +2681,7 @@ await writeResource('disputes.ts', DISPUTES)
 await writeResource('wallets.ts', WALLETS)
 await writeResource('payment_methods.ts', PAYMENT_METHODS)
 await writeResource('webhooks.ts', WEBHOOKS)
+await writeResource('events.ts', EVENTS)
 await writeResource('payout_destinations.ts', PAYOUT_DESTINATIONS)
 await writeResource('payouts.ts', PAYOUTS)
 await writeResource('chains.ts', CHAINS)
