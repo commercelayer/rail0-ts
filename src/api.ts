@@ -140,6 +140,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a token held by the caller (RFC 7009)
+         * @description Revokes the JWT sent in the body, without it being the bearer: the equivalent of Commerce Layer's POST /oauth/revoke. The token is the proof, as for a public OAuth client, so no session is needed and a session in the header is neither required nor revoked. For a token kept elsewhere (a script, a backend, another machine, a log) that POST /auth/logout cannot reach, since logout ends only the bearer. Same effect as a logout with that token: it is refused with 401 token_revoked from then on, and a write-mode token also ends the session it was minted from. An expired, malformed, foreign or already-revoked token answers 200 too (RFC 7009): there is nothing to revoke, and one answer keeps the route from telling which tokens are live. Throttled per client IP with the rest of the public surface.
+         */
+        post: operations["revokeToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/revoke_all": {
         parameters: {
             query?: never;
@@ -3852,6 +3872,51 @@ export interface operations {
             };
             /** @description SIWE verification failed. The `code` field identifies the failing step: `invalid_siwe`, `invalid_nonce`, `nonce_used`, `signer_mismatch`, or one of the four binding failures `siwe_domain_not_allowed` / `siwe_uri_mismatch` / `siwe_chain_mismatch` / `siwe_proof_expired` (each names the value the caller sent, never the gateway's expected value). The message's `chainId` may be 1, or the id of any chain of this environment's catalog, active or not; anything else is `siwe_chain_mismatch`. An address with no gateway account is NOT a failure — it yields an account-less token (201). */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    revokeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The JWT to revoke (a session or a write-mode token). */
+                    token: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The token is revoked, or there was nothing to revoke. Empty object. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `token` is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `token_store_unavailable`: the token denylist could not be written, so the token is still valid until it expires. Retry. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7610,7 +7675,7 @@ export interface operations {
                     address: string;
                     /** @description The merchant's name for it: never blank, unique (case-insensitive) among the account's live destinations. */
                     label: string;
-                    /** @description The venue's deposit minimum in base units, from its deposit page (digits only, below 2^120; 422 `invalid_amount` otherwise). This OR `no_minimum: true` is required (422 `minimum_required` for neither or a blank figure, `minimum_conflict` for both). A payout below it is refused (`payout_below_minimum`) and the proof transfer is raised to it. */
+                    /** @description The venue's deposit minimum in base units, from its deposit page (digits only, below 2^120; 422 `invalid_amount` otherwise), at most PAYOUT_MIN_AMOUNT_MAX (100 units of the token; 422 `minimum_too_high` above). This OR `no_minimum: true` is required (422 `minimum_required` for neither or a blank figure, `minimum_conflict` for both). A payout below it is refused (`payout_below_minimum`) and the proof transfer is raised to it. */
                     min_amount?: string;
                     /** @description true: the venue has no minimum deposit, stated by the merchant. This OR `min_amount` is required; never both (422 `minimum_conflict`). */
                     no_minimum?: boolean;
@@ -7651,7 +7716,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `unknown_chain`, `unknown_token`, `payout_destination_zero_address`, `payout_destination_own_wallet`, `payout_destination_is_contract` (any RAIL0 deployment on the chain, archived included, or any catalogued token there), `invalid_amount` (`min_amount` is not base units below 2^120), `confirmation_required` (`confirm_details` is not `true`), `minimum_required` (neither `min_amount` nor `no_minimum: true`, or a blank `min_amount`), `minimum_conflict` (both), `label_required` (a blank `label`). */
+            /** @description `unknown_chain`, `unknown_token`, `payout_destination_zero_address`, `payout_destination_own_wallet`, `payout_destination_is_contract` (any RAIL0 deployment on the chain, archived included, or any catalogued token there), `invalid_amount` (`min_amount` is not base units below 2^120), `minimum_too_high` (`min_amount` above 100 units of the token, PAYOUT_MIN_AMOUNT_MAX), `confirmation_required` (`confirm_details` is not `true`), `minimum_required` (neither `min_amount` nor `no_minimum: true`, or a blank `min_amount`), `minimum_conflict` (both), `label_required` (a blank `label`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7749,7 +7814,7 @@ export interface operations {
             content: {
                 "application/json": {
                     label?: string;
-                    /** @description The venue's deposit minimum, base units (digits only, below 2^120; 422 `invalid_amount` otherwise); it also clears `no_minimum`. Never blank (422 `minimum_required`): `no_minimum: true` is how a minimum is removed. Changing it requires `confirm_details: true`. Raising it above the amount of the destination's latest proof takes its verification away (`status` back to `unverified`, `verified_at` null; a disabled one re-enables unverified): the merchant proves the address again with a new proof, prepared at the new minimum. The change is recorded in `destination.min_amount_changed`, with `status` and `verified_by` beside `min_amount`. */
+                    /** @description The venue's deposit minimum, base units (digits only, below 2^120; 422 `invalid_amount` otherwise), at most 100 units of the token (422 `minimum_too_high`); it also clears `no_minimum`. Never blank (422 `minimum_required`): `no_minimum: true` is how a minimum is removed. Changing it requires `confirm_details: true`. Raising it above the amount of the destination's latest proof takes its verification away (`status` back to `unverified`, `verified_at` null; a disabled one re-enables unverified): the merchant proves the address again with a new proof, prepared at the new minimum. The change is recorded in `destination.min_amount_changed`, with `status` and `verified_by` beside `min_amount`. */
                     min_amount?: string;
                     /** @description true: the venue has no minimum deposit (stated); clears `min_amount`. Never with `min_amount` (422 `minimum_conflict`). Changing it requires `confirm_details: true`. */
                     no_minimum?: boolean;
@@ -7792,7 +7857,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `invalid_amount`: `min_amount` is not base units below 2^120; `minimum_required`: `min_amount` sent blank (`no_minimum: true` is how to say the venue has none); `minimum_conflict`: both `min_amount` and `no_minimum: true`; `label_required`: `label` sent blank; `confirmation_required`: the request changes `min_amount` without `confirm_details: true` (nothing is written). */
+            /** @description `invalid_amount`: `min_amount` is not base units below 2^120; `minimum_too_high`: `min_amount` above 100 units of the token (PAYOUT_MIN_AMOUNT_MAX); `minimum_required`: `min_amount` sent blank (`no_minimum: true` is how to say the venue has none); `minimum_conflict`: both `min_amount` and `no_minimum: true`; `label_required`: `label` sent blank; `confirmation_required`: the request changes `min_amount` without `confirm_details: true` (nothing is written). */
             422: {
                 headers: {
                     [name: string]: unknown;

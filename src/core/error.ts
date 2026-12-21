@@ -106,6 +106,8 @@ const errorHints: Record<string, string> = {
   // Address-wide, not one token: "sign in again", not "that token is dead".
   sessions_revoked:
     "every session issued before this address's revoke-all cutoff is refused — sign in again",
+  token_store_unavailable:
+    'the token denylist could not be written, so the token is still valid until it expires — retry',
   config_hash_mismatch:
     'the payment record and its on-chain deployment disagree — the payment cannot be operated as recorded',
   payment_not_on_chain:

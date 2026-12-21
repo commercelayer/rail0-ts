@@ -778,6 +778,43 @@ describe('resource alignment', () => {
     })
   })
 
+  describe('auth.revoke', () => {
+    it('POSTs the token in the body to /auth/revoke, without a bearer', async () => {
+      const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok({}))
+
+      await expect(client.auth.revoke('eyJ.some.jwt')).resolves.toBeUndefined()
+
+      const [url, init] = spy.mock.calls[0] as [unknown, RequestInit]
+      expect(String(url)).toContain('/auth/revoke')
+      expect(String(url)).not.toContain('/auth/revoke_all')
+      expect(init.method).toBe('POST')
+      expect(JSON.parse(String(init.body))).toEqual({ token: 'eyJ.some.jwt' })
+      expect(new Headers(init.headers).get('authorization')).toBeNull()
+    })
+
+    // The token stays valid when the denylist write fails: that must surface, not
+    // read as a successful revocation.
+    it('throws token_store_unavailable on a 503', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 'token_store_unavailable',
+            title: 'Service unavailable',
+            detail: 'retry',
+          }),
+          {
+            status: 503,
+          },
+        ),
+      )
+
+      await expect(client.auth.revoke('eyJ.some.jwt')).rejects.toMatchObject({
+        status: 503,
+        code: 'token_store_unavailable',
+      })
+    })
+  })
+
   describe('auth.login chainId', () => {
     it('embeds chainId 1 by default and a custom chainId when given', async () => {
       const nonce = () => ok({ nonce: 'testNonce123', expires_at: '2099-01-01T00:00:00Z' })
