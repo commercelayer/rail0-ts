@@ -14,7 +14,6 @@ describe('paymentMethods.list', () => {
   it('by account_id → GET /payment_methods?account_id=… returning wallets with nested tokens', async () => {
     const mockResponse = [
       {
-        id: 'w_1',
         address: '0xpayee1',
         active: true,
         tokens: [
@@ -25,7 +24,7 @@ describe('paymentMethods.list', () => {
           },
         ],
       },
-      { id: 'w_2', address: '0xpayee2', active: true, tokens: [] },
+      { address: '0xpayee2', active: true, tokens: [] },
     ]
     const spy = vi
       .spyOn(globalThis, 'fetch')
@@ -45,7 +44,7 @@ describe('paymentMethods.list', () => {
 
   it('by address → GET /payment_methods?address=…', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify([{ id: 'w_1', address: '0xabc', active: true, tokens: [] }]), {
+      new Response(JSON.stringify([{ address: '0xabc', active: true, tokens: [] }]), {
         status: 200,
       }),
     )

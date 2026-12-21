@@ -368,7 +368,7 @@ const lapsing = await client.payments.list({ scope: 'all', expiring_within: 24 *
 await client.payments.capturePrepare(id, '50.00', { idempotencyKey: orderId })
 ```
 
-**Refund** is two-phase: `refundPrepare(id, { amount })` returns a `Transaction` carrying a `signing_payload`; sign it with `signRefund(key, phase1, { payment, amount })` (checked against the payment and the refund amount first), then `refundPrepare(id, { amount, signature })` returns the unsigned on-chain tx to sign + `refund()`.
+**Refund** is two-phase: `refundPrepare(id, { amount })` returns a `Transaction` carrying a `signing_payload`; sign it with `signRefund(key, phase1, { payment, amount })` (checked against the payment and the refund amount first), then `refundPrepare(id, { amount, signature })` returns the unsigned on-chain tx to sign + `refund()`. Phase 2 also takes an optional `reason` (a `RefundReason`: `requested_by_customer`, `order_cancelled`, `returned`, `out_of_stock`, `duplicate`, `fraudulent`, `other` — anything else is `422 unknown_refund_reason`) and `note` (a short message to the payer, at most 255 characters, `422 invalid_refund_note` beyond). Both are off-chain, not signed, and visible to both parties; the refund transaction reads them back as `refund_reason`, `refund_reason_description` and `refund_note`.
 
 ### `client.wallets` (scoped by account, JWT)
 
@@ -407,7 +407,9 @@ That is a security boundary rather than a label: a login signature is handed out
 
 ### `client.paymentMethods` (public)
 
-Buyer-facing discovery of a merchant's accepted wallets/tokens — **no JWT**. `list(query)` → `WalletWithTokens[]`, where `query` is exactly one of `{ account_id }` (all the merchant's active wallets) or `{ address }` (just that one wallet). Maps the public `GET /payment_methods`; an unknown handle yields `[]`.
+Buyer-facing discovery of a merchant's accepted wallets/tokens — **no JWT**. `list(query)` → `PaymentMethodWallet[]` (`address`, `label`, `active`, `tokens`), where `query` is exactly one of `{ account_id }` (all the merchant's active wallets) or `{ address }` (just that one wallet). Maps the public `GET /payment_methods`; an unknown handle yields `[]`.
+
+The buyer's view carries **no wallet `id`** and no `deactivated_by`: a payment names its payee by address, so pay `w.address` as `payee` on the holding's `token.chain_id` with `token.address`. A merchant reading its own wallets (with ids) uses `client.wallets.list`.
 
 ```ts
 const methods = await client.paymentMethods.list({ address: '0xABC…' })
@@ -527,6 +529,30 @@ const ok =
   verify(request.headers.get(WEBHOOK_SIGNATURE_PREVIOUS_HEADER))
 ```
 
+### `client.events` (JWT)
+
+The account's event feed — `GET /events`, own account only: the webhook topics as a list to
+**poll**, whether or not a webhook subscribes to them. `list({ after?, since?, topic?, per_page? })`
+→ `PaginatedResponse<Event>`, **oldest first**. Each item is the body a webhook delivery of
+that event POSTs (`id`, `emitted_at`, `topic`, and `payment` + `transaction`, `payout` or
+`payout_destination`), with the same `id` — dedupe on it when you use both.
+
+Keep the `id` of the last event handled and pass it as `after`. `meta.next_cursor` is set
+when more are waiting (ask again at once with it); without it you have caught up — ask again
+later with the last id. `since` (ISO-8601) starts a first call without the backlog; `topic`
+takes one topic or an array. Events are kept 30 days and appear about two seconds after they
+happen; the subject is read when the page is served (null if it no longer exists).
+
+```ts
+let after: string | undefined = lastHandledId
+for (;;) {
+  const page = await client.events.list({ after, topic: ['payments.captured', 'payouts.failed'] })
+  for (const e of page.data) handle(e)
+  after = page.data.at(-1)?.id ?? after
+  if (!page.meta.next_cursor) break
+}
+```
+
 ### `client.payoutDestinations` / `client.payouts` (merchant, JWT)
 
 The on-chain leg of a merchant cash-out: an ERC-20 `transfer` from one of the account's
@@ -630,7 +656,9 @@ true, confirm_details: true })` removes it, and a blank `''` is refused locally.
 `min_amount` reads with `no_minimum`: `true` = the merchant stated the venue has none,
 `false` = never stated (a destination registered before it was asked; not blocked).
 Raising the minimum above the latest proof's amount takes the verification away, so
-send a new proof at the new minimum.
+send a new proof at the new minimum. A minimum is capped at **100 units of the
+destination's token** (e.g. `100000000` for 6-decimal USDC): the proof transfer is at least
+the minimum, so a higher one is refused on create and update with `422 minimum_too_high`.
 
 **Reserves.** They are decided at payout time, never stored on the destination. By
 default a payout keeps back the **refund reserve** — the refundable balance of the
@@ -768,7 +796,7 @@ const mine  = await client.analytics.summary({ payee: '0xYourWalletAddress' })
 
 ### `client.accounts` (merchant, JWT)
 
-`get(accountId)` → `Account` — the profile (`id`, `name`, `email`, `priority_tip`, `authorization_ttl`, `refund_ttl`, `payment_windows`, timestamps) · `update(accountId, { name?, email?, priority_tip?, authorization_ttl?, refund_ttl? })` → `Account`.
+`get(accountId)` → `Account` — the profile (`id`, `name`, `email`, `priority_tip`, `authorization_ttl`, `refund_ttl`, `payment_windows`, `email_notifications`, `email_notification_options`, timestamps) · `update(accountId, { name?, email?, priority_tip?, authorization_ttl?, refund_ttl?, email_notifications? })` → `Account`.
 
 Behind SIWE and behind an ownership guard: the gateway requires a JWT whose account matches
 the path — or an active **admin** session, which may read and repair any account. A
@@ -776,7 +804,7 @@ merchant therefore only ever reaches its own. An id that is not an account answe
 the same shape a non-admin gets for another account's id, so the pair cannot be used to
 tell whether an account exists.
 
-`update` changes the account's own `name`, `email`, `priority_tip` and/or payment windows: at least one is
+`update` changes the account's own `name`, `email`, `priority_tip`, payment windows and/or email notifications: at least one is
 required (`400` otherwise), and name and email are unique across accounts (`409` when
 taken). It is a write, so the session's standing matters — a deactivated session wallet
 answers `403 wallet_deactivated` and a deactivated account `403 account_deactivated`. The
@@ -797,6 +825,14 @@ at least `min_refund_window` (one day) past the authorization — `422
 invalid_payment_windows` otherwise. A payment's deadlines are signed into it, so a change
 moves only the payments created afterwards.
 
+**Email notifications** — `email_notifications` lists the events emailed to the account's
+contact address, as webhook topics (`EmailNotificationTopic`). Only exceptions are emailed:
+`email_notification_options.available` lists what can be chosen (disputes, expiring and
+expired authorizations, failed payments and payouts, confirmed payouts, verified
+destinations), `default` the set an account is on until it chooses, and `custom` whether it
+chose. `update` sets a list (`[]` means no mail), or puts the account back on the default
+with `null`; a topic outside `available` is `422 invalid_email_notifications`.
+
 ```ts
 const me = await client.accounts.get(session.accountId)
 console.log(me.name, me.email, me.priority_tip)
@@ -804,6 +840,10 @@ await client.accounts.update(session.accountId, { email: 'ops@merchant.example' 
 await client.accounts.update(session.accountId, { priority_tip: false })
 // Two-day capture window, refund window back on the gateway default.
 await client.accounts.update(session.accountId, { authorization_ttl: 2 * 86_400, refund_ttl: null })
+// Email only disputes and failed payouts.
+await client.accounts.update(session.accountId, {
+  email_notifications: ['payments.disputed', 'payouts.failed'],
+})
 ```
 
 The account's wallets are on `client.wallets` (a collection under the same path), and
@@ -1026,6 +1066,7 @@ src/
     wallets.ts    WalletsResource  (CRUD, balances)
     payment_methods.ts  PaymentMethodsResource (public discovery)
     webhooks.ts   WebhooksResource
+    events.ts     EventsResource (the account's event feed, polled)
     payout_destinations.ts  PayoutDestinationsResource (cash-out addresses)
     payouts.ts    PayoutsResource (prepare → verify → sign → submit)
     analytics.ts  AnalyticsResource (merchant sales rollups)

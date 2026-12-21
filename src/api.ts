@@ -106,7 +106,7 @@ export interface paths {
         put?: never;
         /**
          * End the current session
-         * @description Revokes the token presented in the Authorization header, so it stops authenticating before its `exp`. PER TOKEN, not per address: signing out one device leaves the others signed in — revoking every session of an address is a different operation and is not this one. Requires the session it revokes, which is what keeps it from being a way to sign someone else out.
+         * @description Revokes the token presented in the Authorization header, so it stops authenticating before its `exp`. An operator's write-mode token also revokes the session it was minted from: logging out signs out. PER TOKEN, not per address: signing out one device leaves the others signed in — revoking every session of an address is a different operation and is not this one. Requires the session it revokes, which is what keeps it from being a way to sign someone else out.
          *
          *     Best-effort by construction. The revocation list fails OPEN: if its store cannot be reached, a token cannot be known to be revoked and the request proceeds — one store outage must not sign out the whole platform. `revoked` in the response therefore reports whether the revocation was durably written; `false` means the token remains usable until `exp`, and the caller should treat its own copy as compromised.
          */
@@ -196,7 +196,7 @@ export interface paths {
          *     - **an admin session** (require_admin!): an operator's invite (origin `operator`, link valid 7 days), audited as onboarding.create (onboarding.send when an open invite with the same email and address is reused), with explicit 409s.
          *     - **any other token**: 401 (invalid, expired, revoked; the codes of every authenticated route) or 403 (valid but without the operator grant, or a deactivated wallet) — never a fallback to the public path.
          *
-         *     Before anything is written: validation (400), a delivering email provider (503) and the email domain allowlist (422). An open request of the same origin with the same email and address is REUSED (a new link: link_version + 1, renewed expiry, send_count + 1, and the name just submitted); otherwise a new request is inserted, and the open requests already past their expiry are deleted in the same transaction. Open requests never block each other: clashes with other requests are reported to the operator as `conflicts`. The mail is queued after the commit and sent by the gateway's worker; no response ever contains the link. With `RAIL0_FEATURE_SIGNUP` off (the default: on only with true/1/yes/on) the public path is a 404 unknown_route; invites are not affected. Rate limits: `signup/ip` (5/h per client IP, an IPv6 client by its /64) without a verifiable token, `signup/operator` (60/h per session) with one, plus the shared public per-IP tier.
+         *     Before anything is written: validation (400), a delivering email provider (503) and the email domain allowlist (422). An open request of the same origin with the same email and address is REUSED (a new link: link_version + 1, renewed expiry, send_count + 1, and the name just submitted); otherwise a new request is inserted, and the open requests already past their expiry are deleted in the same transaction. Open requests never block each other: clashes with other requests are reported to the operator as `conflicts`. The mail is queued after the commit and sent by the gateway's worker; no response ever contains the link. With the sign-up feature off (the default: on only when `RAIL0_FEATURE_SIGNUP` is `true`) the public path is a 404 unknown_route; invites are not affected. Rate limits: `signup/ip` (5/h per client IP, an IPv6 client by its /64) without a verifiable token, `signup/operator` (60/h per session) with one, plus the shared public per-IP tier.
          */
         post: operations["signup"];
         delete?: never;
@@ -314,6 +314,14 @@ export interface paths {
                          * @example 5184000
                          */
                         refund_ttl?: number | null;
+                        /**
+                         * @description The events emailed to the account's contact address, as webhook topics; [] means no mail, null puts the account back on the default set (email_notification_options.default). A topic outside the list is refused with 422 invalid_email_notifications.
+                         * @example [
+                         *       "payments.disputed",
+                         *       "payouts.failed"
+                         *     ]
+                         */
+                        email_notifications?: ("payments.disputed" | "payments.authorization_expiring" | "payments.failed" | "payouts.failed" | "payments.expired" | "payments.dispute_closed" | "payouts.confirmed" | "payout_destinations.verified")[] | null;
                     };
                 };
             };
@@ -363,7 +371,7 @@ export interface paths {
                         "application/json": components["schemas"]["Error"] | components["schemas"]["AccountOpenExposureError"];
                     };
                 };
-                /** @description invalid_payment_windows: a window outside its bounds, or a refund window not at least min_refund_window past the authorization window; self_deactivate: an admin deactivating their own account; last_admin: the change would leave zero active admins. */
+                /** @description invalid_payment_windows: a window outside its bounds, or a refund window not at least min_refund_window past the authorization window; invalid_email_notifications: the list names a topic that is not emailed; self_deactivate: an admin deactivating their own account; last_admin: the change would leave zero active admins. */
                 422: {
                     headers: {
                         [name: string]: unknown;
@@ -426,7 +434,7 @@ export interface paths {
         head?: never;
         /**
          * Update a wallet label or active status
-         * @description Owner or admin. An owner session may change ONLY the wallet it signed in with (the session's address): another wallet of the same account is refused 403 `not_your_wallet`. An admin may change any wallet, including the guarded switch-off. Last-active-wallet guard: `active: false` on the account's only active wallet is refused with 422 last_active_wallet. Every switch-off records who did it (`deactivated_by`: `owner` when the session is signed in with this wallet, `operator` when an admin session acts on it). Switching back on (`active: true` on an inactive wallet): an admin may always; the owner's session may switch its OWN wallet back on — this is the one write a deactivated session may make, anything else from it is 403 `wallet_deactivated` — unless an operator switched it off, or the switch-off predates the record (`deactivated_by` null), which is refused 403 `wallet_deactivated_by_operator`: an operator's switch-off revokes the key, so only an operator lifts it. Residual limit: a wallet its owner switched off can be switched back on by whoever holds its key; a definitive revocation must come from an operator.
+         * @description Owner or admin. An owner session may change ONLY the wallet it signed in with (the session's address): another wallet of the same account is refused 403 `not_your_wallet`. An admin may change any wallet, including the guarded switch-off. Last-active-wallet guard: `active: false` on the account's only active wallet is refused with 422 last_active_wallet. Every switch-off records who did it (`deactivated_by`: `owner` when the session is signed in with this wallet, `operator` when an admin session acts on it). Switching back on (`active: true` on an inactive wallet): an admin may always; the owner's session may switch its OWN wallet back on — this is the one write a deactivated session may make, anything else from it is 403 `wallet_deactivated` — unless an operator switched it off, or the switch-off predates the record (`deactivated_by` null), which is refused 403 `wallet_deactivated_by_operator`: an operator's switch-off revokes the key, so only an operator lifts it. Only a session signed in AFTER the switch-off may switch the wallet back on: an older one is refused 403 `wallet_deactivated` (sign in again), so a token stolen before the switch-off cannot undo it. Residual limit: a wallet its owner switched off can be switched back on by whoever holds its key (a fresh sign-in); a definitive revocation must come from an operator.
          */
         patch: operations["updateWallet"];
         trace?: never;
@@ -1046,6 +1054,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the account's events, oldest first (a feed to poll)
+         * @description The events the gateway announces to the account — the webhook topics — as a list to poll, whether or not a webhook subscribes to them. Each item is the body a webhook delivery of that event POSTs, and its `id` is the `id` of every delivery of it, so a consumer that uses both deduplicates by it.
+         *
+         *     How to poll: keep the `id` of the last event handled and pass it as `after`. The page is the events after it, OLDEST FIRST. `x-next-cursor` is present when more are waiting (ask again at once, with it as `after`); without it the consumer has caught up and asks again later with the id of the last event it received — an empty page changes nothing. A first call without `after` starts from the oldest event kept, or from `since`.
+         *
+         *     Guarantees and limits: events are kept 30 days. The subject (`payment`, `transaction`, `payout`, `payout_destination`) is read when the page is served, like a delivery reads it when it is sent, so it shows the row as it is now. An event appears about two seconds after it happens (the feed stays that far behind the clock so that a page never skips an event still being written). The log is written right after the change it announces has been committed: it does not depend on the queue the webhooks use, so it holds events a webhook push may have lost, but a process that dies in that instant loses the event here too. No event is recorded for a deactivated payee wallet or an account that is not operational, as none is pushed.
+         *
+         *     Own account only: the session's account, and there is no account parameter.
+         */
+        get: operations["listEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/webhooks": {
         parameters: {
             query?: never;
@@ -1376,7 +1410,7 @@ export interface paths {
         put?: never;
         /**
          * Switch write mode on: a write-mode token for this session (admin)
-         * @description Answers a second token for the same address and account, carrying the `admin_write` claim, valid for ADMIN_WRITE_MODE_TTL seconds (3600 by default) and never past the asking session's own expiry. Send it as the bearer for writes; the session token keeps reading. No signature is asked: the session already proved the wallet. Audited as `write_mode.enable`.
+         * @description Answers a second token for the same address and account, carrying the `admin_write` claim, valid for ADMIN_WRITE_MODE_TTL seconds (3600) and never past the asking session's own expiry. Send it as the bearer for writes; the session token keeps reading. No signature is asked: the session already proved the wallet. Audited as `write_mode.enable`.
          */
         post: operations["enableAdminWriteMode"];
         /**
@@ -2619,7 +2653,7 @@ export interface components {
             /** @description False for a retired token: still resolvable for historical payments, but not usable for a new one. */
             active: boolean;
         };
-        /** @description Public-safe wallet view (the reduced set a buyer needs to discover a merchant's payment methods). */
+        /** @description A merchant's wallet, as the account's own wallet routes return it. */
         Wallet: {
             /** Format: uuid */
             id?: string;
@@ -2627,7 +2661,7 @@ export interface components {
             label?: string | null;
             active?: boolean;
             /**
-             * @description Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`). Always null on GET /payment_methods, which serves active wallets only.
+             * @description Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`).
              * @enum {string|null}
              */
             deactivated_by?: "owner" | "operator" | null;
@@ -2651,10 +2685,17 @@ export interface components {
             label?: string | null;
             active?: boolean;
             /**
-             * @description Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`). Always null on GET /payment_methods, which serves active wallets only.
+             * @description Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`).
              * @enum {string|null}
              */
             deactivated_by?: "owner" | "operator" | null;
+            tokens?: components["schemas"]["WalletTokenHolding"][];
+        };
+        /** @description A merchant wallet as a buyer sees it on the public GET /payment_methods: what a payer needs to pay into it. No internal id (a payment names its payee by address) and no switch-off details (only active wallets are listed). */
+        PaymentMethodWallet: {
+            address?: string;
+            label?: string | null;
+            active?: boolean;
             tokens?: components["schemas"]["WalletTokenHolding"][];
         };
         /** @description Base persisted payment fields, plus the `chain_id` of the payment's deployment, its token's `decimals`, and whether a transaction is `in_flight`. */
@@ -2774,6 +2815,11 @@ export interface components {
             /** @description EIP-3009 payload the payer must sign; present only when the payment is unsigned (may be null on transient RPC failure). */
             signing_payload?: unknown;
         };
+        /**
+         * @description Why a payee refunds a payment: what POST /payments/{id}/refund/prepare accepts as `reason` and a refund transaction reads back as `refund_reason`. Off-chain, so a plain code (not a bytes32, unlike a dispute's reason). Adding a code is additive; a client should show an unknown one as it is.
+         * @enum {string}
+         */
+        RefundReason: "requested_by_customer" | "order_cancelled" | "returned" | "out_of_stock" | "duplicate" | "fraudulent" | "other";
         Transaction: {
             /** Format: uuid */
             id?: string;
@@ -2788,7 +2834,7 @@ export interface components {
             status?: "pending" | "submitting" | "submitted" | "confirmed" | "failed";
             /** @description True when this transaction's broadcast can be re-enqueued: it is `pending` and the gateway holds its signed transaction, i.e. a send that was prepared and signed but never reached the chain. The same predicate `POST /payments/{id}/transactions/{transaction_id}/redrive` guards on, so a client can offer the action exactly when it will succeed instead of on a 422. False on a `pending` row that holds no signed transaction - there the next step is submitting the signature, not a redrive. */
             redrivable?: boolean;
-            /** @description Decoded failure code, null unless `status` is "failed". Same catalogue as an error body's `code`: a RAIL0 custom error (`not_payee`), a token-level revert (`insufficient_token_balance`, `invalid_token_signature`, `authorization_already_used`), a Solidity panic, or a rejection that stopped the broadcast before the chain saw it (`insufficient_gas_funds`, `nonce_too_low`). */
+            /** @description Decoded failure code, null unless `status` is "failed". Same catalogue as an error body's `code`: a RAIL0 custom error (`not_payee`), a token-level revert (`insufficient_token_balance`, `invalid_token_signature`, `authorization_already_used`), a Solidity panic, or a rejection that stopped the broadcast before the chain saw it (`insufficient_gas_funds`, `nonce_too_low`, `nonce_conflict`: another transaction of the wallet holds the nonce, so prepare the operation again). */
             error_code?: string | null;
             /** @description Short label for `error_code`; null unless failed. */
             error_title?: string | null;
@@ -2798,6 +2844,12 @@ export interface components {
             transaction_hash?: string | null;
             /** @description The address that SIGNED the submitted transaction, recovered from the signature by the gateway at submit — a fact, not a client claim. Null where the gateway held no signature to recover from (a report-by-hash submit, where the wallet broadcast it itself) or where nothing has been submitted yet. This is what makes `release` gas attributable: that operation is payer-OR-payee, so whose cost it is depends on who signed. */
             sender?: string | null;
+            /** @description Refund only: why the payee made the refund, a RefundReason code. Off-chain (the contract's refund carries no reason) and visible to both parties. Null on every other operation and on a refund that gave none. */
+            refund_reason?: components["schemas"]["RefundReason"] | null;
+            /** @description The English description of refund_reason (e.g. `Goods returned`). Null when there is none. */
+            refund_reason_description?: string | null;
+            /** @description Refund only: the payee's short note to the payer. Visible to both parties; a merchant's internal remarks belong in the payment's merchant_note. Null when none was given. */
+            refund_note?: string | null;
             /** @description Amount in token BASE units. On capture and refund it is the amount the caller asked for. On void and release it is PROVISIONAL — those operations carry no amount and move the whole uncaptured escrow, so this is the capturable residual as of prepare, re-sealed with the exact on-chain amount when the indexer confirms. */
             amount?: string | null;
             block_number?: number | null;
@@ -2880,12 +2932,38 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
         };
+        /** @description One event of the account, as GET /events lists it and as a webhook delivery POSTs it: the envelope (`id`, `emitted_at`, `topic`) and the subject under its own key. A payment event carries `payment` and `transaction` (null for the events that involve none); a payout event carries `payout`; `payout_destinations.verified` carries `payout_destination`. The keys of the other kinds are absent. In GET /events a subject that no longer exists is null. */
+        Event: {
+            /**
+             * Format: uuid
+             * @description The event's id: the same in GET /events and in every webhook delivery of the event (retries and redeliveries included). Ordered by time; the cursor of GET /events.
+             */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the event was recorded.
+             */
+            emitted_at: string;
+            topic: components["schemas"]["WebhookTopic"];
+            /** @description Payment events: the payment as it is when read — `id`, `rail0_id`, `status`, `mode`, `amount`, `payer`, `payee`, `token`, `chain_id`, `capturable_amount`, `authorization_expiry`, `last_error_code`, `last_error_message`, `metadata`, `reference`, `reference_origin` (see WebhookTopic). */
+            payment?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Payment events: the transaction that caused the event — `id`, `operation`, `transaction_hash`, `amount`, `status` — or null when none did. */
+            transaction?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Payout events: the payout, as GET /payouts/{id} returns it. */
+            payout?: components["schemas"]["Payout"] | null;
+            /** @description `payout_destinations.verified`: the destination, as GET /payout_destinations/{id} returns it. */
+            payout_destination?: components["schemas"]["PayoutDestination"] | null;
+        };
         /**
-         * @description Payment event a subscription can receive. Every delivery POSTs the same JSON body — `{id, emitted_at, topic, payment: {id, rail0_id, status, mode, amount, payer, payee, token, chain_id, capturable_amount, authorization_expiry, last_error_code, last_error_message, metadata, reference, reference_origin}, transaction}` — with `transaction` null for events that involve none (`payments.created`, `payments.signed`, `payments.authorization_expiring`, `payments.expired`). The payment fields are read at delivery time. `payments.authorization_expiring` is the advance notice of `payments.expired`: sent once per payment, `AUTHORIZATION_EXPIRING_NOTICE` seconds (default 86400) before `authorization_expiry`, for a payment that is still capturable (`authorized`, `partially_captured` or `partially_refunded`) with `capturable_amount` above zero. A payment whose authorization window is shorter than the notice is warned once, as soon as it qualifies. The time left is `authorization_expiry` minus `emitted_at`; capture before then or the escrow returns to the payer via release. `payments.expired` follows if the authorization lapses uncaptured. The payout topics carry the same envelope (`id`, `emitted_at`, `topic`) with the subject under its own key instead of `payment`/`transaction`: `payouts.confirmed` and `payouts.failed` POST `{id, emitted_at, topic, payout}` (`payout` = the Payout schema, as GET /payouts/{id} returns it; a failure's reason is its `error_code`: `reverted`, `foreign_transfer`, `dropped`, `submission_timeout`, `cancelled`), sent when Recovery settles a payout or when it is cancelled (POST /payouts/{id}/cancel, or disabling its destination); `payout_destinations.verified` POSTs `{id, emitted_at, topic, payout_destination}` (the PayoutDestination schema) when POST /payout_destinations/{id}/confirm verifies it. A payout failed `submission_timeout` or `dropped` and later revived by a late hash can be followed by `payouts.confirmed`. Like payment events, nothing is sent once the wallet or the account is deactivated.
+         * @description Payment event a subscription can receive. Every delivery POSTs the same JSON body — `{id, emitted_at, topic, payment: {id, rail0_id, status, mode, amount, payer, payee, token, chain_id, capturable_amount, authorization_expiry, last_error_code, last_error_message, metadata, reference, reference_origin}, transaction}` — with `transaction` null for events that involve none (`payments.created`, `payments.signed`, `payments.authorization_expiring`, `payments.expired`). The payment fields are read at delivery time. `payments.authorization_expiring` is the advance notice of `payments.expired`: sent once per payment, `AUTHORIZATION_EXPIRING_NOTICE` seconds (86400) before `authorization_expiry`, for a payment that is still capturable (`authorized`, `partially_captured` or `partially_refunded`) with `capturable_amount` above zero. A payment whose authorization window is shorter than the notice is warned once, as soon as it qualifies. The time left is `authorization_expiry` minus `emitted_at`; capture before then or the escrow returns to the payer via release. `payments.expired` follows if the authorization lapses uncaptured. The payout topics carry the same envelope (`id`, `emitted_at`, `topic`) with the subject under its own key instead of `payment`/`transaction`: `payouts.confirmed` and `payouts.failed` POST `{id, emitted_at, topic, payout}` (`payout` = the Payout schema, as GET /payouts/{id} returns it; a failure's reason is its `error_code`: `reverted`, `foreign_transfer`, `dropped`, `submission_timeout`, `cancelled`), sent when Recovery settles a payout or when it is cancelled (POST /payouts/{id}/cancel, or disabling its destination); `payout_destinations.verified` POSTs `{id, emitted_at, topic, payout_destination}` (the PayoutDestination schema) when POST /payout_destinations/{id}/confirm verifies it. A payout failed `submission_timeout` or `dropped` and later revived by a late hash can be followed by `payouts.confirmed`. Like payment events, nothing is sent once the wallet or the account is deactivated.
          * @enum {string}
          */
         WebhookTopic: "payments.created" | "payments.signed" | "payments.authorized" | "payments.charged" | "payments.captured" | "payments.voided" | "payments.released" | "payments.refunded" | "payments.authorization_expiring" | "payments.expired" | "payments.failed" | "payments.disputed" | "payments.dispute_closed" | "payouts.confirmed" | "payouts.failed" | "payout_destinations.verified";
-        /** @description The account's own profile as the holder reads it (GET) and as a PATCH returns it — id, name, email, priority_tip, payment windows, timestamps. Deliberately no admin/role field: the operator grant lives in a separate table, so a standard account's profile carries no trace of that axis. An ADMIN reading any account gets the whole record plus `admin` instead, which is a different shape and not this one. */
+        /** @description The account's own profile as the holder reads it (GET) and as a PATCH returns it — id, name, email, priority_tip, payment windows, email notifications, timestamps. Deliberately no admin/role field: the operator grant lives in a separate table, so a standard account's profile carries no trace of that axis. An ADMIN reading any account gets the whole record plus `admin` instead, which is a different shape and not this one. */
         Account: {
             /** Format: uuid */
             id?: string;
@@ -2904,6 +2982,9 @@ export interface components {
              */
             refund_ttl?: number;
             payment_windows?: components["schemas"]["PaymentWindows"];
+            /** @description The events the account is emailed about at its contact address, as webhook topics: the account's own choice, or the default set when it never chose (see email_notification_options). An empty array means no mail. */
+            email_notifications?: ("payments.disputed" | "payments.authorization_expiring" | "payments.failed" | "payouts.failed" | "payments.expired" | "payments.dispute_closed" | "payouts.confirmed" | "payout_destinations.verified")[];
+            email_notification_options?: components["schemas"]["EmailNotificationOptions"];
             /** Format: date-time */
             created_at?: string;
             /** Format: date-time */
@@ -2930,6 +3011,32 @@ export interface components {
             /** @example 86400 */
             min_refund_window?: number;
         };
+        /** @description How the account's email notifications are set and what can be chosen: whether the set is the account's own (custom) or the default, the default set, and every topic that can be emailed. A subset of the webhook topics: the events of every payment's normal flow (created, signed, authorized, charged, captured, voided, released, refunded) are not emailed. */
+        EmailNotificationOptions: {
+            custom?: boolean;
+            /**
+             * @example [
+             *       "payments.disputed",
+             *       "payments.authorization_expiring",
+             *       "payments.failed",
+             *       "payouts.failed"
+             *     ]
+             */
+            default?: string[];
+            /**
+             * @example [
+             *       "payments.disputed",
+             *       "payments.authorization_expiring",
+             *       "payments.failed",
+             *       "payouts.failed",
+             *       "payments.expired",
+             *       "payments.dispute_closed",
+             *       "payouts.confirmed",
+             *       "payout_destinations.verified"
+             *     ]
+             */
+            available?: string[];
+        };
         /** @description The whole account record, as an operator reads it (Full entity: GET /accounts, and GET/PATCH /accounts/{account_id} for an admin session): every column plus `admin` and the derived `status`. */
         AccountFull: {
             /** Format: uuid */
@@ -2952,6 +3059,9 @@ export interface components {
              */
             refund_ttl?: number;
             payment_windows?: components["schemas"]["PaymentWindows"];
+            /** @description The events the account is emailed about at its contact address, as webhook topics: the account's own choice, or the default set when it never chose (see email_notification_options). An empty array means no mail. */
+            email_notifications?: ("payments.disputed" | "payments.authorization_expiring" | "payments.failed" | "payouts.failed" | "payments.expired" | "payments.dispute_closed" | "payouts.confirmed" | "payout_destinations.verified")[];
+            email_notification_options?: components["schemas"]["EmailNotificationOptions"];
             /** Format: date-time */
             created_at?: string;
             /** Format: date-time */
@@ -3138,15 +3248,24 @@ export interface components {
         ConfigSetting: {
             /** @description The effective value (number, boolean, string, list or map). */
             value?: unknown;
-            /** @description The environment variable that sets it; null for a constant. */
+            /** @description The environment variable that sets it (source default or override); null for a constant. */
             env?: string | null;
-            /** @description Whether that variable is set in this process. */
+            /** @description source override: true (the variable is set in this process). source default and constant: false. */
             overridden?: boolean;
+            /**
+             * @description Where the value comes from, the same vocabulary as the indexer's /config: constant (fixed in the code), default (read from a variable that is not set, so the code's default) or override (read from a variable that is set). Older gateways omit the field.
+             * @enum {string}
+             */
+            source?: "constant" | "default" | "override";
             /** @description Plain-text explanation of the entry: what it controls, which part of the gateway reads it and the effect of raising or lowering it, and its unit (from config/config_descriptions.yml). Every entry has one; older gateways omit the field. */
             description?: string;
         };
         /** @description GET /admin/config: the effective configuration, grouped. Every leaf is a ConfigSetting. */
         ConfigReport: {
+            /** @description version (the gateway release, semantic versioning, from VERSION) and commit (the commit the image was built from; `unknown` without the RAIL0_BUILD_COMMIT build argument). Both constants of the running image. */
+            build?: {
+                [key: string]: components["schemas"]["ConfigSetting"];
+            };
             payments?: {
                 [key: string]: components["schemas"]["ConfigSetting"];
             };
@@ -3157,6 +3276,10 @@ export interface components {
                 [key: string]: components["schemas"]["ConfigSetting"];
             };
             webhooks?: {
+                [key: string]: components["schemas"]["ConfigSetting"];
+            };
+            /** @description enabled (RAIL0_FEATURE_PAYOUTS), proof_amount and payouts_per_wallet_per_hour. */
+            payouts?: {
                 [key: string]: components["schemas"]["ConfigSetting"];
             };
             settlement?: {
@@ -3275,6 +3398,11 @@ export interface components {
             id?: string;
             /** Format: uuid */
             webhook_id?: string;
+            /**
+             * Format: uuid
+             * @description The event this attempt delivered: the id inside the payload, and the id GET /events serves for it. Null on deliveries recorded before it was stored.
+             */
+            event_id?: string | null;
             /**
              * Format: uuid
              * @description The payment a payments.* delivery is about. Exactly one of payment_id, payout_id and payout_destination_id is set.
@@ -3964,7 +4092,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description email_domain_not_allowed: the email is outside EMAIL_ALLOWED_DOMAINS (the body carries `allowed`, the domains that are); nothing was written. */
+            /** @description email_domain_not_allowed: the email is outside the environment's allowed domains (email_allowed_domains) (the body carries `allowed`, the domains that are); nothing was written. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3982,7 +4110,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description onboarding_unavailable, or email_provider_not_configured (operator: with `preview`). */
+            /** @description onboarding_unavailable, or email_provider_not_configured (operator: with `preview`). queue_unavailable: the request was saved, but its email could not be queued (the job queue is unreachable); retry the same request to send the link. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4553,7 +4681,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WalletWithTokens"][];
+                    "application/json": components["schemas"]["PaymentMethodWallet"][];
                 };
             };
         };
@@ -4964,6 +5092,10 @@ export interface operations {
                     amount?: string;
                     /** @description `refund` only: the payee's EIP-3009 refund signature (phase 2; 0x + 130 hex). Ignored by the other operations. */
                     signature?: string;
+                    /** @description `refund` only, optional: why the refund is made, a RefundReason code. Anything else is 422 unknown_refund_reason. Off-chain and not signed. Validated on both phases and stored by phase 2 (the call that carries the signature and creates the transaction): send it there. Ignored by the other operations. */
+                    reason?: components["schemas"]["RefundReason"];
+                    /** @description `refund` only, optional: a short note to the payer, read back as the transaction's refund_note (422 invalid_refund_note over 255 characters). Stored by phase 2, like `reason`. Ignored by the other operations. */
+                    note?: string;
                     /** @description `release` only: the submitter, the payment's payer or payee (422 release_submitter_not_a_party otherwise). The transaction is built with its nonce. Defaults to the caller. Ignored by the other operations. */
                     from?: string;
                 };
@@ -5118,7 +5250,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, default 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
+            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5173,7 +5305,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, default 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
+            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5228,7 +5360,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, default 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
+            /** @description rate_limited: the party already has as many reported hashes waiting to be confirmed as it may (OPEN_REPORTED_TRANSACTIONS_LIMIT, 100). Nothing is recorded. Replacing the hash on a row that is already an open report is never refused. `Retry-After` is set. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5613,6 +5745,40 @@ export interface operations {
                     "application/json": Record<string, never>[];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listEvents: {
+        parameters: {
+            query?: {
+                /** @description The id of the last event already handled: the page starts right after it. Omit it to start from the oldest event kept (or from `since`). */
+                after?: string;
+                /** @description Start from the events recorded at or after this time (ISO-8601). For the first call of a consumer that does not want the backlog; afterwards page with `after`. */
+                since?: string;
+                /** @description Only these topics: one, or several separated by commas. */
+                topic?: components["schemas"]["WebhookTopic"];
+                /** @description Items per page (capped at 100). */
+                per_page?: components["parameters"]["PerPage"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Events, oldest first. */
+            200: {
+                headers: {
+                    /** @description Present when more events are waiting: the id of the last event of this page, to pass as `after` at once. */
+                    "x-next-cursor"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Event"][];
+                };
+            };
+            400: components["responses"]["Validation"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
         };
@@ -7235,7 +7401,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description onboarding_completed: the request is completed (history); act on its account instead. email_domain_not_allowed: the email is outside EMAIL_ALLOWED_DOMAINS (the body carries `allowed`, the domains that are); nothing was written. */
+            /** @description onboarding_completed: the request is completed (history); act on its account instead. email_domain_not_allowed: the email is outside the environment's allowed domains (email_allowed_domains) (the body carries `allowed`, the domains that are); nothing was written. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7244,7 +7410,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description email_provider_not_configured: no email provider that delivers is configured, so nothing was written; for the operator the body also carries `preview` (EmailPreview: the mail as it would have gone, with a placeholder instead of the link). onboarding_unavailable: RAIL0_ONBOARDING_SECRET (or the claim URL) is not configured. */
+            /** @description email_provider_not_configured: no email provider that delivers is configured, so nothing was written; for the operator the body also carries `preview` (EmailPreview: the mail as it would have gone, with a placeholder instead of the link). onboarding_unavailable: RAIL0_ONBOARDING_SECRET (or the claim URL) is not configured. queue_unavailable: the request was saved, but its email could not be queued (the job queue is unreachable); retry the same request to send the link. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7298,7 +7464,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description onboarding_completed: the request is completed (history); act on its account instead. email_domain_not_allowed: the email is outside EMAIL_ALLOWED_DOMAINS (the body carries `allowed`, the domains that are); nothing was written. */
+            /** @description onboarding_completed: the request is completed (history); act on its account instead. email_domain_not_allowed: the email is outside the environment's allowed domains (email_allowed_domains) (the body carries `allowed`, the domains that are); nothing was written. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7307,7 +7473,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description email_provider_not_configured: no email provider that delivers is configured, so nothing was written; for the operator the body also carries `preview` (EmailPreview: the mail as it would have gone, with a placeholder instead of the link). onboarding_unavailable: RAIL0_ONBOARDING_SECRET (or the claim URL) is not configured. */
+            /** @description email_provider_not_configured: no email provider that delivers is configured, so nothing was written; for the operator the body also carries `preview` (EmailPreview: the mail as it would have gone, with a placeholder instead of the link). onboarding_unavailable: RAIL0_ONBOARDING_SECRET (or the claim URL) is not configured. queue_unavailable: the request was saved, but its email could not be queued (the job queue is unreachable); retry the same request to send the link. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7904,6 +8070,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `fee_changed`: on a chain whose gas is the payout token, the network fee moved above the allowance the amount was sized for while the payout was being prepared. Nothing is stored; prepare again. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getPayout: {
@@ -8034,7 +8209,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `payout_not_pending`, `transaction_mismatch` (also when the payout was re-prepared meanwhile), `payout_destination_disabled`; `payout_below_minimum`: the destination's `min_amount` was raised above this payout after it was prepared; `payout_destination_unverified`: the destination lost its verification after prepare (a minimum raised above its proof). These last two store nothing: the payout stays `pending` and unsigned — prepare it again, or cancel it. A resend of bytes already stored is not judged again. */
+            /** @description `payout_not_pending`, `transaction_mismatch` (also when the payout was re-prepared meanwhile), `payout_destination_disabled`; `payout_below_minimum`: the destination's `min_amount` was raised above this payout after it was prepared; `payout_destination_unverified`: the destination lost its verification after prepare (a minimum raised above its proof). These last two store nothing: the payout stays `pending` and unsigned — prepare it again, or cancel it. A resend of bytes already stored is not judged again. `payout_fee_above_prepared`: on a chain whose gas is the payout token, the signed `gas_limit × max_fee_per_gas` is above the prepared one plus the gas reserve kept, so the transfer could revert and burn the fee; nothing is stored — sign with the prepared fee (or a lower one), or prepare again. */
             422: {
                 headers: {
                     [name: string]: unknown;
