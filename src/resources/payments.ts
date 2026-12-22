@@ -324,6 +324,9 @@ export class PaymentsResource {
    * Refund prepare — two-phase EIP-3009 flow.
    * Phase 1: `{ amount }` → Transaction carrying a signing_payload for the payee to sign.
    * Phase 2: `{ amount, signature }` → the unsigned on-chain refund transaction.
+   * Optional `reason` (a RefundReason) and `note` (≤ 255 characters) are off-chain and
+   * stored by phase 2: send them there. The transaction reads them back as
+   * `refund_reason` / `refund_reason_description` / `refund_note`.
    */
   refundPrepare(id: Bytes32, body: PrepareRequest, opts?: IdempotentRequest): Promise<Transaction> {
     return this.http.post(path`/payments/${id}/refund/prepare`, body, idempotencyHeader(opts))

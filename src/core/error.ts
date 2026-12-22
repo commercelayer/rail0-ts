@@ -106,6 +106,8 @@ const errorHints: Record<string, string> = {
   // Address-wide, not one token: "sign in again", not "that token is dead".
   sessions_revoked:
     "every session issued before this address's revoke-all cutoff is refused — sign in again",
+  token_store_unavailable:
+    'the token denylist could not be written, so the token is still valid until it expires — retry',
   config_hash_mismatch:
     'the payment record and its on-chain deployment disagree — the payment cannot be operated as recorded',
   payment_not_on_chain:
@@ -126,6 +128,8 @@ const errorHints: Record<string, string> = {
   insufficient_gas_funds:
     "the sending wallet cannot cover gas — fund it with the chain's native token",
   nonce_too_low: 'a transaction with that nonce is already on-chain — re-prepare the operation',
+  nonce_conflict:
+    'another transaction of the wallet holds this nonce — prepare the operation again to get a fresh one',
   replacement_underpriced:
     'another transaction with that nonce is pending and this one does not pay enough to replace it',
   gas_price_too_low: 'the fee is below what the node accepts — re-prepare to pick up current fees',
@@ -261,6 +265,13 @@ const errorHints: Record<string, string> = {
   minimum_required:
     "the venue's deposit minimum must be stated — min_amount (base units, from its deposit page), or no_minimum: true when the venue has none; it may not be left out or blank",
   minimum_conflict: 'send either min_amount or no_minimum: true, not both',
+  minimum_too_high:
+    "min_amount is above 100 units of the destination's token — the proof transfer is at least the minimum, so a higher one is refused",
+  unknown_refund_reason:
+    'reason must be a RefundReason code (requested_by_customer, order_cancelled, returned, out_of_stock, duplicate, fraudulent, other)',
+  invalid_refund_note: 'the refund note is over 255 characters — shorten it',
+  invalid_email_notifications:
+    "email_notifications names a topic that is not emailed — choose from the account's email_notification_options.available",
   label_required: 'a payout destination needs a label — required on create, never blank on update',
   payout_destination_label_taken:
     'another destination of this account already has this label (case-insensitive) — pick another, or delete that destination to free it',

@@ -18,14 +18,15 @@ import type { Account, UpdateAccountRequest } from './types.js'
 export class AccountsResource {
   constructor(private readonly http: HttpClient) {}
 
-  /** The account's profile: id, name, email, priority_tip, timestamps. */
+  /** The account's profile: id, name, email, priority_tip, payment windows, email notifications, timestamps. */
   get(account_id: string): Promise<Account> {
     return this.http.get(path`/accounts/${account_id}`)
   }
 
   /**
-   * PATCH /accounts/:id — change the account's own `name`, `email` and/or
-   * `priority_tip` (the fee setting of its own transactions).
+   * PATCH /accounts/:id — change the account's own `name`, `email`, `priority_tip`
+   * (the fee setting of its own transactions), payment windows and/or
+   * `email_notifications` (which events are emailed; null = back to the default set).
    *
    * At least one field is required (400 otherwise); a name or email another account
    * already holds is a 409. It is a write, so the session's standing matters: a

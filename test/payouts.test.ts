@@ -863,6 +863,7 @@ describe('payout error hints', () => {
     'confirmation_required',
     'minimum_required',
     'minimum_conflict',
+    'minimum_too_high',
     'payout_below_minimum',
     'payout_destination_unverified',
     'payout_destination_disabled',

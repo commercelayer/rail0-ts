@@ -227,6 +227,27 @@ export class AuthResource {
   }
 
   /**
+   * POST /auth/revoke — revoke a token you hold, without it being this client's bearer.
+   *
+   * The equivalent of Commerce Layer's `POST /oauth/revoke` (RFC 7009): the token itself
+   * is the proof, so no session is needed and this client's own token, if any, is left
+   * alone. It is for a token kept elsewhere — a script, a backend, another machine, a
+   * log — that `logout` cannot reach, since `logout` ends only the bearer. Same effect
+   * as a logout with that token: it is refused `401 token_revoked` from then on, and a
+   * write-mode token also ends the session it was minted from.
+   *
+   * Resolves for an expired, malformed, foreign or already-revoked token too: there is
+   * nothing to revoke, and one answer keeps the route from telling which tokens are
+   * live. The one failure worth handling is `503 token_store_unavailable` — the denylist
+   * could not be written, so the token is STILL USABLE until its `exp`; retry.
+   *
+   * @param token - the JWT to revoke (a session or a write-mode token)
+   */
+  async revoke(token: string): Promise<void> {
+    await this.http.post<Record<string, never>>('/auth/revoke', { token })
+  }
+
+  /**
    * POST /auth/revoke_all — end EVERY session of an address, not just this one.
    *
    * The answer to a key you no longer trust. `logout` is per TOKEN, so a leaked key with

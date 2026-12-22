@@ -4,6 +4,7 @@ import { AnalyticsResource } from './resources/analytics.js'
 import { AuthResource } from './resources/auth.js'
 import { ChainsResource } from './resources/chains.js'
 import { DisputesResource } from './resources/disputes.js'
+import { EventsResource } from './resources/events.js'
 import { HealthResource } from './resources/health.js'
 import { PaymentMethodsResource } from './resources/payment_methods.js'
 import { PaymentsResource } from './resources/payments.js'
@@ -26,6 +27,7 @@ export class Rail0Client {
   readonly wallets: WalletsResource
   readonly paymentMethods: PaymentMethodsResource
   readonly webhooks: WebhooksResource
+  readonly events: EventsResource
   readonly payoutDestinations: PayoutDestinationsResource
   readonly payouts: PayoutsResource
   readonly analytics: AnalyticsResource
@@ -42,6 +44,7 @@ export class Rail0Client {
     this.wallets = new WalletsResource(this.http)
     this.paymentMethods = new PaymentMethodsResource(this.http)
     this.webhooks = new WebhooksResource(this.http)
+    this.events = new EventsResource(this.http)
     this.payoutDestinations = new PayoutDestinationsResource(this.http)
     this.payouts = new PayoutsResource(this.http)
     this.analytics = new AnalyticsResource(this.http)

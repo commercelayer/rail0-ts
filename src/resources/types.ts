@@ -117,6 +117,20 @@ export type WebhookTopic =
   | 'payouts.failed'
   | 'payout_destinations.verified'
 /**
+ * The topics an account can be EMAILED about (Account.email_notifications): a subset of
+ * WebhookTopic — the events of every payment's normal flow (created, signed, authorized,
+ * charged, captured, voided, released, refunded) are never emailed.
+ */
+export type EmailNotificationTopic = NonNullable<
+  components['schemas']['Account']['email_notifications']
+>[number]
+/**
+ * Why a payee refunds a payment: `reason` on refundPrepare, read back as the refund
+ * transaction's `refund_reason`. Off-chain, so a plain code (not a bytes32 like a
+ * dispute's reason). Codes are additive: show an unknown one as it is.
+ */
+export type RefundReason = components['schemas']['RefundReason']
+/**
  * `unverified` (born so; may receive the proof amount at most), `verified` (the merchant
  * attested the venue credited the proof), `disabled` (switched off; `active: true`
  * restores the verification it had).
@@ -211,11 +225,23 @@ export interface SubmitTransactionRequest {
 export interface SubmitByHashRequest {
   transaction_hash: string
 }
-/** Body for the generic prepare endpoints. amount → capture/refund (human decimal, e.g. "10.50"); signature → refund phase-2; from → release. */
+/** Body for the generic prepare endpoints. amount → capture/refund (human decimal, e.g. "10.50"); signature → refund phase-2; from → release; reason/note → refund. */
 export interface PrepareRequest {
   amount?: string
   signature?: string
   from?: Address
+  /**
+   * Refund only, optional: why the refund is made (a RefundReason). Anything else is 422
+   * `unknown_refund_reason`. Off-chain and not signed; validated on both phases but
+   * STORED by phase 2 (the call that carries `signature`) — send it there. Ignored by the
+   * other operations.
+   */
+  reason?: RefundReason
+  /**
+   * Refund only, optional: a short note to the payer, read back as the transaction's
+   * `refund_note` (422 `invalid_refund_note` over 255 characters). Stored by phase 2.
+   */
+  note?: string
 }
 /**
  * Adding a wallet requires a SIWE proof-of-ownership of `address`: obtain a
@@ -270,6 +296,13 @@ export interface UpdateAccountRequest {
    * (422 `invalid_payment_windows` otherwise).
    */
   refund_ttl?: number | null
+  /**
+   * The events emailed to the account's contact address, as topics: `[]` means no mail,
+   * null puts the account back on the default set (`email_notification_options.default`).
+   * A topic outside `email_notification_options.available` is 422
+   * `invalid_email_notifications`. Owner or admin.
+   */
+  email_notifications?: EmailNotificationTopic[] | null
 }
 export interface UpdateWalletRequest {
   label?: string
@@ -557,6 +590,16 @@ export interface Transaction {
   gas_cost?: Uint256String | null
   /** Present for refund prepare phase-1: the EIP-3009 payload for the payee to sign. */
   signing_payload?: SigningPayload | null
+  /**
+   * Refund only: why the payee refunded (the `reason` sent on phase 2 of refundPrepare).
+   * Off-chain and visible to both parties; null on every other operation and on a refund
+   * that gave none.
+   */
+  refund_reason?: RefundReason | null
+  /** The English description of `refund_reason` (e.g. "Goods returned"); null when there is none. */
+  refund_reason_description?: string | null
+  /** Refund only: the payee's short note to the payer; null when none was given. */
+  refund_note?: string | null
   pending_at?: string | null
   submitted_at?: string | null
   confirmed_at?: string | null
@@ -612,8 +655,23 @@ export interface Account {
   refund_ttl?: number
   /** Whether each window is the account's own, the defaults, and the bounds a new value must fit. */
   payment_windows?: PaymentWindows
+  /**
+   * The events the account is emailed about at its contact address: its own choice, or the
+   * default set when it never chose. An empty array means no mail. Optional only for an
+   * older gateway.
+   */
+  email_notifications?: EmailNotificationTopic[]
+  /** Whether the set is the account's own, the default set, and every topic that can be emailed. */
+  email_notification_options?: EmailNotificationOptions
   created_at?: string
   updated_at?: string
+}
+/** How an account's email notifications are set (Account.email_notification_options). */
+export interface EmailNotificationOptions {
+  /** True when the account chose its own set; false while it is on the default. */
+  custom: boolean
+  default: EmailNotificationTopic[]
+  available: EmailNotificationTopic[]
 }
 /**
  * How an account's payment windows are set (Account.payment_windows): per window, whether
@@ -660,6 +718,26 @@ export interface WalletTokenHolding {
 export interface WalletWithTokens extends Wallet {
   tokens?: WalletTokenHolding[]
 }
+/**
+ * A merchant wallet as a BUYER sees it on the public GET /payment_methods: what a payer
+ * needs to pay into it. No internal `id` — a payment names its payee by `address` (plus
+ * `chain_id` and token), never by wallet id — and no `deactivated_by`, since only active
+ * wallets are listed.
+ */
+export interface PaymentMethodWallet {
+  address?: string
+  label?: string | null
+  active?: boolean
+  tokens?: WalletTokenHolding[]
+}
+/**
+ * One event of the account (GET /events), the same body a webhook delivery of it POSTs:
+ * the envelope (`id`, `emitted_at`, `topic`) and the subject under its own key —
+ * `payment` + `transaction` for a payment event, `payout` for a payout event,
+ * `payout_destination` for `payout_destinations.verified`. A subject that no longer
+ * exists is null. `id` is the id of every delivery of the event: dedupe on it.
+ */
+export type Event = components['schemas']['Event']
 export interface Token {
   chain_id?: number
   symbol?: string

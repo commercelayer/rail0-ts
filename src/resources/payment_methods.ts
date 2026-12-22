@@ -1,6 +1,6 @@
 // GENERATED — DO NOT EDIT. Run `pnpm generate` to regenerate.
 import type { HttpClient } from '../core/http.js'
-import type { WalletWithTokens } from './types.js'
+import type { PaymentMethodWallet } from './types.js'
 
 /**
  * Selects the merchant whose payment methods to list. Provide EXACTLY ONE:
@@ -23,11 +23,12 @@ export class PaymentMethodsResource {
 
   /**
    * List the merchant's active wallets, each with its active token holdings
-   * nested under `tokens` (WalletWithTokens) — the same wallet-centric shape as
-   * WalletsResource.list, but public and scoped by the query. An unknown
-   * account/address yields an empty array. No pagination.
+   * nested under `tokens` (PaymentMethodWallet). Public and scoped by the query, so
+   * the shape is the buyer's view: no wallet `id` (pay by the wallet's `address` as
+   * `payee`, with the holding's `token.chain_id` and `token.address`) and no
+   * `deactivated_by`. An unknown account/address yields an empty array. No pagination.
    */
-  list(query: PaymentMethodsQuery): Promise<WalletWithTokens[]> {
+  list(query: PaymentMethodsQuery): Promise<PaymentMethodWallet[]> {
     return this.http.get(`/payment_methods${buildQuery(query)}`)
   }
 }
