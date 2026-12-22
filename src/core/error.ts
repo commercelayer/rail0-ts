@@ -60,6 +60,28 @@ export class Rail0ApiError extends Error {
 }
 
 /**
+ * The submit inside `payouts.prepareAndSubmit` failed. The transfer was signed and handed
+ * to the gateway, so it may be on its way even though no answer came back. Any other
+ * rejection of that call means nothing was signed.
+ *
+ * `payoutId` is what to look at before sending anything again: `payouts.get` says whether
+ * it is submitted, signed and waiting (`resend` it) or still unsigned (the submit never
+ * landed). Preparing another payout instead can pay twice. `cause` is the original error,
+ * a `Rail0ApiError` when the gateway answered.
+ */
+export class PayoutSubmitError extends Error {
+  readonly payoutId: string
+
+  constructor(payoutId: string, cause: unknown) {
+    super(`submit payout ${payoutId}: ${cause instanceof Error ? cause.message : String(cause)}`, {
+      cause,
+    })
+    this.name = 'PayoutSubmitError'
+    this.payoutId = payoutId
+  }
+}
+
+/**
  * errorHints maps a gateway state-guard code or a contract revert (the snake_case
  * Solidity error) to an actionable next step, so a rejected request can explain
  * what to do rather than surfacing a bare code. It is the shared source for the

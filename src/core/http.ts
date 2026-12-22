@@ -64,7 +64,7 @@ export interface HttpClientOptions {
   timeout?: number
   /** Optional logger. Pass `debugLogger` for built-in console output, or a custom function to integrate with pino / winston / etc. */
   logger?: Logger
-  /** Number of additional attempts after the first failure. Only network errors and timeouts are retried — HTTP errors are not, and neither is a write whose response body was lost. Default: 0. */
+  /** Number of additional attempts after the first failure. Only reads (GET) are retried, on network errors and timeouts: a write may have been carried out even when no answer came back. HTTP errors are not retried. Default: 0. */
   maxRetries?: number
   /** Base delay in ms between retries. Doubles with each subsequent attempt (exponential backoff). Default: 200. */
   retryDelay?: number
@@ -322,8 +322,10 @@ export class HttpClient {
         })
       } catch (err) {
         release()
-        // A caller who cancelled does not want another attempt.
-        const willRetry = attempt < maxAttempts && this.signal?.aborted !== true
+        // Only a read is asked again: a write that got no answer may have been carried out
+        // all the same, and repeating it can do the work twice. A caller who cancelled does
+        // not want another attempt either.
+        const willRetry = method === 'GET' && attempt < maxAttempts && this.signal?.aborted !== true
         this.logger?.({
           method,
           url,

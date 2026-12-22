@@ -256,7 +256,7 @@ const client = new Rail0Client({
   baseUrl:    'https://api.rail0.xyz',
   headers:    { Authorization: 'Bearer ...' }, // optional (required for authed endpoints)
   timeout:    30_000,                          // ms per attempt, reading the body included; default 30 000
-  maxRetries: 3,                               // default 0 (network errors only)
+  maxRetries: 3,                               // default 0 (reads only, on network errors)
   retryDelay: 200,                             // ms base, doubles each attempt
   retryOn429: false,                           // retry a rate limit (default false)
   retryAfterCapMs: 60_000,                     // longest Retry-After to honour
@@ -302,9 +302,10 @@ capture, where the broadcast may already be in flight — those are never retrie
 
 **A success whose body is lost is an error.** When the connection is cut, or stalls past
 `timeout`, after the gateway has answered, the call rejects instead of returning an empty
-value; so does a success that arrives empty (a `204` aside). Only a read is retried for it:
-on a write the gateway has already acted, so read the payment or payout before sending it
-again.
+value; so does a success that arrives empty (a `204` aside).
+
+**`maxRetries` repeats reads only.** A write that got no answer, or lost it, may have been
+carried out: read the payment or payout before sending it again.
 
 `signal` cancels the request **and any retry that is waiting**, which matters precisely
 because `retryOn429` can hold a promise for up to a minute.
@@ -652,6 +653,10 @@ input: `destination` (your record — chain, token, address, id must match), `am
 decide, so cap it with `maxAmount`). `decimals` must come from your own records, not the
 gateway: a reported scale could inflate the amount. `prepareAndSubmit` also refuses a
 payout prepared for another destination or purpose.
+
+When its submit fails, `prepareAndSubmit` rejects with a `PayoutSubmitError`: the transfer
+was already signed and may be on its way. Read `payouts.get(err.payoutId)` before sending
+another one; `err.cause` is the original error (a `Rail0ApiError` when the gateway answered).
 
 **Minimum and reserve.** `min_amount` is the venue's deposit minimum (base units): a
 payout below it is refused at prepare and again at submit with

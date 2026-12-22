@@ -71,6 +71,15 @@ describe('a response body that never arrives', () => {
     await expect(new Rail0Client({ baseUrl }).webhooks.delete('w1')).resolves.toBeUndefined()
   })
 
+  it('does not repeat a write that got no answer at all', async () => {
+    answer = (s) => void s.destroy()
+    const client = new Rail0Client({ baseUrl, maxRetries: 2, retryDelay: 0 })
+    await expect(submit(client)).rejects.toThrow()
+    expect(hits).toBe(1)
+    await expect(client.payments.list()).rejects.toThrow()
+    expect(hits).toBe(4)
+  })
+
   it('retries a read, never a write', async () => {
     answer = cut
     const log: LogEntry[] = []

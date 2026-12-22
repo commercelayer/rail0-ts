@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Rail0Client } from '../src/client.js'
-import { describeError } from '../src/core/error.js'
+import { describeError, PayoutSubmitError } from '../src/core/error.js'
 import { PAYOUT_DETAILS_CONFIRMATION } from '../src/resources/payout_destinations.js'
 import type {
   CreatePayoutDestinationRequest,
@@ -820,6 +820,18 @@ describe('payout resources', () => {
       expect(res.status).toBe('submitted')
       expect(call(spy, 0).body).toEqual({ destination_id: DEST_ID, amount: '25.5' })
       expect(call(spy, 1).url).toBe(`${BASE_URL}/payouts/${PAYOUT_ID}/submit`)
+    })
+
+    it('prepareAndSubmit names the payout when the submit fails', async () => {
+      const cause = new TypeError('fetch failed')
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(json(makePayout(), 201))
+        .mockRejectedValueOnce(cause)
+      const err = await client.payouts
+        .prepareAndSubmit({ destination_id: DEST_ID, amount: '25.5' }, PRIVATE_KEY, { decimals: 6 })
+        .catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PayoutSubmitError)
+      expect(err).toMatchObject({ payoutId: PAYOUT_ID, cause })
     })
 
     it('prepareAndSubmit refuses a payout for more than asked, before submitting', async () => {
