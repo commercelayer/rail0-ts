@@ -60,11 +60,11 @@ export interface HttpClientOptions {
   baseUrl: string
   /** Default headers merged into every request. Useful for API keys or correlation IDs. */
   headers?: Record<string, string>
-  /** Timeout in milliseconds. Default: 30 000. */
+  /** Timeout in milliseconds of each attempt, reading the response body included. Default: 30 000. */
   timeout?: number
   /** Optional logger. Pass `debugLogger` for built-in console output, or a custom function to integrate with pino / winston / etc. */
   logger?: Logger
-  /** Number of additional attempts after the first failure. Only network errors and timeouts are retried — HTTP errors are not. Default: 0. */
+  /** Number of additional attempts after the first failure. Only network errors and timeouts are retried — HTTP errors are not, and neither is a write whose response body was lost. Default: 0. */
   maxRetries?: number
   /** Base delay in ms between retries. Doubles with each subsequent attempt (exponential backoff). Default: 200. */
   retryDelay?: number
@@ -303,6 +303,13 @@ export class HttpClient {
       const onCallerAbort = () => controller.abort(this.signal?.reason)
       this.signal?.addEventListener('abort', onCallerAbort, { once: true })
       if (this.signal?.aborted) controller.abort(this.signal.reason)
+      // Both cover the whole exchange, body included: `fetch` resolves at the HEADERS, and
+      // releasing them there left a body that stalled waiting far beyond `timeout`, deaf to
+      // the caller's cancellation too.
+      const release = () => {
+        clearTimeout(timer)
+        this.signal?.removeEventListener('abort', onCallerAbort)
+      }
       const start = Date.now()
 
       let response: Response
@@ -314,8 +321,7 @@ export class HttpClient {
           signal: controller.signal,
         })
       } catch (err) {
-        clearTimeout(timer)
-        this.signal?.removeEventListener('abort', onCallerAbort)
+        release()
         // A caller who cancelled does not want another attempt.
         const willRetry = attempt < maxAttempts && this.signal?.aborted !== true
         this.logger?.({
@@ -329,8 +335,6 @@ export class HttpClient {
         if (willRetry) continue
         throw err
       }
-      clearTimeout(timer)
-      this.signal?.removeEventListener('abort', onCallerAbort)
 
       if (!response.ok) {
         // A body that is not JSON (a proxy's HTML 502, an empty 503) still has to become
@@ -341,6 +345,7 @@ export class HttpClient {
           .catch(
             (): ApiErrorBody => ({ code: 'unknown_error', detail: `HTTP ${response.status}` }),
           )) as ApiErrorBody
+        release()
         const retryAfter = retryAfterSeconds(response)
         const apiError = new Rail0ApiError(response.status, errorBody, retryAfter)
         // The one retryable status — see retryOn429 for why a POST is as safe as a GET.
@@ -371,9 +376,32 @@ export class HttpClient {
         throw apiError
       }
 
-      // 204 (and other empty bodies, e.g. DELETE) parse to `undefined` rather
-      // than throwing on an empty JSON body.
-      const text = await response.text()
+      let text: string
+      try {
+        text = await response.text()
+        // Only a 204 has nothing to say. Any other success carries JSON, so an empty one
+        // lost its body on the way: returning `undefined` read as "done" on a submit, and
+        // as "no results" on a list.
+        if (!text && response.status !== 204) {
+          throw new TypeError(`the response body was lost after HTTP ${response.status}`)
+        }
+      } catch (err) {
+        release()
+        // The gateway has already ACTED on this request, so only a read is asked again.
+        const willRetry = method === 'GET' && attempt < maxAttempts && this.signal?.aborted !== true
+        this.logger?.({
+          method,
+          url,
+          requestBody: body,
+          status: response.status,
+          durationMs: Date.now() - start,
+          error: err,
+          ...(trackAttempts ? { attempt, willRetry } : {}),
+        })
+        if (willRetry) continue
+        throw err
+      }
+      release()
       const data = (text ? JSON.parse(text) : undefined) as T
       this.logger?.({
         method,

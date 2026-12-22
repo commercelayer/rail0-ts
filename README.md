@@ -255,7 +255,7 @@ the SDK, not the gateway's catalogue — that is `tokens.list()`.
 const client = new Rail0Client({
   baseUrl:    'https://api.rail0.xyz',
   headers:    { Authorization: 'Bearer ...' }, // optional (required for authed endpoints)
-  timeout:    30_000,                          // ms, default 30 000
+  timeout:    30_000,                          // ms per attempt, reading the body included; default 30 000
   maxRetries: 3,                               // default 0 (network errors only)
   retryDelay: 200,                             // ms base, doubles each attempt
   retryOn429: false,                           // retry a rate limit (default false)
@@ -299,6 +299,12 @@ A **429 is the only HTTP status this client retries**, on any method including `
 because the gateway rejects it in middleware *before* the request reaches the application:
 nothing ran, so nothing can run twice. That is not true of a 502 or a timeout on a
 capture, where the broadcast may already be in flight — those are never retried.
+
+**A success whose body is lost is an error.** When the connection is cut, or stalls past
+`timeout`, after the gateway has answered, the call rejects instead of returning an empty
+value; so does a success that arrives empty (a `204` aside). Only a read is retried for it:
+on a write the gateway has already acted, so read the payment or payout before sending it
+again.
 
 `signal` cancels the request **and any retry that is waiting**, which matters precisely
 because `retryOn429` can hold a promise for up to a minute.
