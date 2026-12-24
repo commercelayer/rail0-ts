@@ -5,7 +5,7 @@ export { Rail0Client } from './client.js'
 export type { ThrottleDelayArgs } from './core/backoff.js'
 export { throttleDelayMs } from './core/backoff.js'
 // ── Errors & logging ─────────────────────────────────────────────────
-export { describeError, Rail0ApiError } from './core/error.js'
+export { describeError, PayoutSubmitError, Rail0ApiError } from './core/error.js'
 export type { LogEntry, Logger } from './core/http.js'
 export { debugLogger } from './core/http.js'
 // ── Dispute-reason dictionary (build-time constants) ─────────────────

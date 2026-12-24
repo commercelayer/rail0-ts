@@ -2155,6 +2155,7 @@ export class PayoutDestinationsResource {
 ${BUILD_QUERY}`
 
 const PAYOUTS = `${FILE_HEADER}
+import { PayoutSubmitError } from '../core/error.js'
 import type { HttpClient } from '../core/http.js'
 import { path } from '../core/path.js'
 import { signPayoutTransaction } from '../signing.js'
@@ -2304,6 +2305,9 @@ export class PayoutsResource {
    * reported could inflate the amount). For \`"all"\` or a proof the gateway decides the
    * amount: pass \`check.maxAmount\` to cap it. Pass \`check.destination\` to hold the payout
    * to the destination's chain, token and address too.
+   *
+   * A submit that fails rejects with a \`PayoutSubmitError\` naming the payout: check it
+   * before sending another one.
    */
   async prepareAndSubmit(
     params: PreparePayoutRequest,
@@ -2321,10 +2325,17 @@ export class PayoutsResource {
       throw new Error(\`refusing to sign: the gateway prepared a \${payout.purpose}, not a \${wantPurpose}\`)
     }
     const amount = 'amount' in params ? params.amount : undefined
-    return this.signAndSubmit(payout, privateKey, {
+    const signed = signPayoutTransaction(payout.unsigned_transaction, privateKey, {
       ...check,
       ...(amount !== undefined ? { amount } : {}),
+      payout,
     })
+    try {
+      return await this.submit(payout.id, { signed_transaction: signed })
+    } catch (err) {
+      // The caller never saw this payout: without its id a lost answer leaves nothing to check.
+      throw new PayoutSubmitError(payout.id, err)
+    }
   }
 }
 ${BUILD_QUERY}`
