@@ -14,6 +14,7 @@ export {
 } from './core/error.js'
 export type { LogEntry, Logger } from './core/http.js'
 export { debugLogger } from './core/http.js'
+export type { WaitOptions } from './core/wait.js'
 // ── Dispute-reason dictionary (build-time constants) ─────────────────
 export type { DisputeReasonEntry } from './dispute-reasons.js'
 export {

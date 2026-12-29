@@ -388,6 +388,24 @@ await client.payments.capturePrepare(id, '50.00', { idempotencyKey: orderId })
 
 **Refund** is two-phase: `refundPrepare(id, { amount })` returns a `Transaction` carrying a `signing_payload`; sign it with `signRefund(key, phase1, { payment, amount })` (checked against the payment and the refund amount first), then `refundPrepare(id, { amount, signature })` returns the unsigned on-chain tx to sign + `refund()`. Phase 2 also takes an optional `reason` (a `RefundReason`: `requested_by_customer`, `order_cancelled`, `returned`, `out_of_stock`, `duplicate`, `fraudulent`, `other` — anything else is `422 unknown_refund_reason`) and `note` (a short message to the payer, at most 255 characters, `422 invalid_refund_note` beyond). Both are off-chain, not signed, and visible to both parties; the refund transaction reads them back as `refund_reason`, `refund_reason_description` and `refund_note`.
 
+**Waiting for the chain.** A submit answers before the transaction is mined.
+`waitUntilSettled(id, { timeout?, interval?, signal? })` reads the payment until `in_flight`
+is false and returns it: at once, then every `interval` ms (3 000), for up to `timeout` ms
+(300 000). It means that nothing is moving any more, **not** that the operation succeeded:
+read `status` and `last_error_code`. A read that gets no answer, a `429` (its `Retry-After`
+is honoured) or a 5xx is made again; any other error is raised at once. At the deadline it
+rejects with a `WaitTimeoutError` carrying the `id` and the `last` record read: the
+operation may still complete.
+
+```ts
+await client.payments.capture(id, { signed_transaction })
+const settled = await client.payments.waitUntilSettled(id)
+if (settled.last_error_code) console.error(settled.last_error_message)
+else console.log(settled.status) // 'captured'
+```
+
+`listAll(params?)` walks every payment matching the filters (see [Pagination](#pagination)).
+
 ### `client.wallets` (scoped by account, JWT)
 
 All wallet methods are behind SIWE — a merchant manages its **own** wallets. `list(accountId, params?)` → `PaginatedResponse<WalletWithTokens>` (`chain_id`, `token_symbol`, `default` and `token_active` narrow the nested holdings, never the wallets) · `get(accountId, idOrAddress)` → `Wallet` · `create(accountId, { address, message, signature, label? })` → `Wallet` · `update(accountId, id, { label?, active? })` → `Wallet` · `delete(accountId, id)` → `void` · `balances(accountId, id, params?)` → `WalletBalances`.
@@ -561,13 +579,16 @@ later with the last id. `since` (ISO-8601) starts a first call without the backl
 takes one topic or an array. Events are kept 30 days and appear about two seconds after they
 happen; the subject is read when the page is served (null if it no longer exists).
 
+`listAll({ after?, since?, topic?, per_page? })` does that paging: it yields every event after
+`after` and ends once caught up.
+
 ```ts
-let after: string | undefined = lastHandledId
-for (;;) {
-  const page = await client.events.list({ after, topic: ['payments.captured', 'payouts.failed'] })
-  for (const e of page.data) handle(e)
-  after = page.data.at(-1)?.id ?? after
-  if (!page.meta.next_cursor) break
+for await (const e of client.events.listAll({
+  after: lastHandledId,
+  topic: ['payments.captured', 'payouts.failed'],
+})) {
+  await handle(e)
+  lastHandledId = e.id
 }
 ```
 
@@ -724,7 +745,8 @@ first).
 `get(id)` · `events(id, params?)` · `prepare(params)` (`keep_refund_reserve`,
 `keep_gas_reserve` on a payout) · `submit(id, { signed_transaction })` ·
 `resend(id)` · `cancel(id)` · `submitByHash(id, { transaction_hash })` ·
-`signAndSubmit(payout, key, check?)` · `prepareAndSubmit(params, key, check?)`.
+`signAndSubmit(payout, key, check?)` · `prepareAndSubmit(params, key, check?)` ·
+`waitUntilSettled(id, options?)` · `listAll(params?)`.
 
 A deactivated account is read-only here: every payout and destination write is 403
 `account_deactivated`. Writes act for the destination's own wallet (403 `not_your_wallet`).
@@ -753,13 +775,13 @@ carries no total: `page` or another `sort` beside it is a `422 invalid_cursor`, 
 `total` / `total_pages` only count the page itself. Without `after`, paging is by page
 number as above.
 
+`payments.listAll(params?)` and `payouts.listAll(params?)` do the walk: an async iterator over
+every row, with the filters of `list` except `page`. A page is fetched when the loop gets
+to it (100 rows unless `per_page` says otherwise), and a gateway that repeats a cursor is an
+error rather than an endless loop.
+
 ```ts
-let after: string | undefined = ''
-while (after !== undefined) {
-  const res = await client.payouts.list({ after, per_page: 100 })
-  for (const payout of res.data) handle(payout)
-  after = res.meta.next_cursor
-}
+for await (const payout of client.payouts.listAll({ status: 'confirmed' })) handle(payout)
 ```
 
 ### `client.disputes` (JWT)

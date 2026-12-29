@@ -1214,7 +1214,9 @@ function buildQuery(params?: object): string {
 
 const PAYMENTS = `${FILE_HEADER}
 import type { HttpClient, RequestOptions } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import { path } from '../core/path.js'
+import { type WaitOptions, waitUntilSettled } from '../core/wait.js'
 import type {
   Bytes32,
   CreatePaymentRequest,
@@ -1290,7 +1292,8 @@ export interface ListPaymentsParams {
    */
   expiring_within?: number
   /**
-   * Cursor paging: the previous page's \`meta.next_cursor\`. Walks the collection by
+   * Cursor paging: \`''\` (sent, empty) for the first page, then the previous page's
+   * \`meta.next_cursor\`. The gateway returns a cursor only when \`after\` is present. Walks the collection by
    * \`-created_at\` at a constant cost per page, with no total count; the last page has no
    * \`next_cursor\`. Not combinable with \`page\` or another \`sort\` (422 \`invalid_cursor\`).
    * Omit it for page-number paging.
@@ -1364,9 +1367,36 @@ export class PaymentsResource {
     return this.http.getPaginated(\`/payments\${buildQuery(params)}\`)
   }
 
+  /**
+   * Every payment matching the filters, newest first, as an async iterator: pages are fetched
+   * by cursor as the loop asks for them, 100 at a time unless \`per_page\` says otherwise.
+   * \`after\` starts from a cursor you kept. \`page\` is refused.
+   *
+   * \`\`\`ts
+   * for await (const payment of client.payments.listAll({ status: 'authorized' })) handle(payment)
+   * \`\`\`
+   */
+  listAll(params: Omit<ListPaymentsParams, 'page'> = {}): AsyncGenerator<Payment, void, undefined> {
+    return followCursor((p) => this.list(p), { per_page: 100, ...params }, params.after ?? '')
+  }
+
   /** Fetch a payment's current state (DB status + live on-chain balances + transactions). */
   get(id: Bytes32): Promise<PaymentDetail> {
     return this.http.get(path\`/payments/\${id}\`, 'id')
+  }
+
+  /**
+   * Poll the payment until \`in_flight\` is false, and return it as last read.
+   *
+   * It says that nothing is moving any more, NOT that the operation succeeded: read
+   * \`status\` and \`last_error_code\` for that. Reads at once, then every
+   * \`interval\` ms (3 000); a read that gets no answer, a 429 (its \`Retry-After\` is
+   * honoured) or a 5xx is made again, any other error is raised. After \`timeout\` ms
+   * (300 000) it rejects with a \`WaitTimeoutError\` carrying the last payment read; the
+   * operation may still complete.
+   */
+  waitUntilSettled(id: Bytes32, options?: WaitOptions): Promise<PaymentDetail> {
+    return waitUntilSettled<PaymentDetail>(this.http, id, path\`/payments/\${id}\`, (p) => p.in_flight === false, options)
   }
 
   /**
@@ -1840,6 +1870,7 @@ ${BUILD_QUERY}`
 
 const EVENTS = `${FILE_HEADER}
 import type { HttpClient } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import type { Event, PaginatedResponse, WebhookTopic } from './types.js'
 
 export interface ListEventsParams {
@@ -1877,6 +1908,18 @@ export class EventsResource {
 
   list(params?: ListEventsParams): Promise<PaginatedResponse<Event>> {
     return this.http.getPaginated(\`/events\${buildQuery(params)}\`)
+  }
+
+  /**
+   * Every event after \`after\` (or from \`since\`, or the oldest kept), oldest first, until
+   * caught up: an async iterator that fetches pages as the loop asks for them, 100 events
+   * at a time unless \`per_page\` says otherwise. It ends when nothing more is waiting; keep
+   * the last \`id\` handled and pass it as \`after\` the next time.
+   */
+  listAll(params: ListEventsParams = {}): AsyncGenerator<Event, void, undefined> {
+    // Unlike the other lists, an empty \`after\` is refused here: absent is how to start.
+    const { after, ...filters } = params
+    return followCursor((p) => this.list(p), { per_page: 100, ...filters }, after || undefined)
   }
 }
 ${BUILD_QUERY}`
@@ -2203,7 +2246,9 @@ ${BUILD_QUERY}`
 const PAYOUTS = `${FILE_HEADER}
 import { PayoutSubmitError } from '../core/error.js'
 import type { HttpClient } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import { path } from '../core/path.js'
+import { type WaitOptions, waitUntilSettled } from '../core/wait.js'
 import { signPayoutTransaction } from '../signing.js'
 import type { PayoutTxExpectation } from '../tx-verify.js'
 import type {
@@ -2229,7 +2274,8 @@ export interface ListPayoutsParams {
   /** Only payouts created at/before this ISO-8601 timestamp (inclusive). */
   created_to?: string
   /**
-   * Cursor paging: the previous page's \`meta.next_cursor\`. Walks the collection by
+   * Cursor paging: \`''\` (sent, empty) for the first page, then the previous page's
+   * \`meta.next_cursor\`. The gateway returns a cursor only when \`after\` is present. Walks the collection by
    * \`-created_at\` at a constant cost per page, with no total count; the last page has no
    * \`next_cursor\`. Not combinable with \`page\` or another \`sort\` (422 \`invalid_cursor\`).
    * Omit it for page-number paging.
@@ -2272,8 +2318,35 @@ export class PayoutsResource {
     return this.http.getPaginated(\`/payouts\${buildQuery(params)}\`)
   }
 
+  /**
+   * Every payout matching the filters, newest first, as an async iterator: pages are fetched
+   * by cursor as the loop asks for them, 100 at a time unless \`per_page\` says otherwise.
+   * \`after\` starts from a cursor you kept. \`page\` is refused.
+   *
+   * \`\`\`ts
+   * for await (const payout of client.payouts.listAll({ status: 'confirmed' })) handle(payout)
+   * \`\`\`
+   */
+  listAll(params: Omit<ListPayoutsParams, 'page'> = {}): AsyncGenerator<Payout, void, undefined> {
+    return followCursor((p) => this.list(p), { per_page: 100, ...params }, params.after ?? '')
+  }
+
   get(id: string): Promise<Payout> {
     return this.http.get(path\`/payouts/\${id}\`, 'id')
+  }
+
+  /**
+   * Poll the payout until it is \`confirmed\` or \`failed\`, and return it as last read.
+   *
+   * It says that nothing is moving any more, NOT that the operation succeeded: read
+   * \`status\` and \`error_code\` for that. Reads at once, then every
+   * \`interval\` ms (3 000); a read that gets no answer, a 429 (its \`Retry-After\` is
+   * honoured) or a 5xx is made again, any other error is raised. After \`timeout\` ms
+   * (300 000) it rejects with a \`WaitTimeoutError\` carrying the last payout read; the
+   * operation may still complete.
+   */
+  waitUntilSettled(id: string, options?: WaitOptions): Promise<Payout> {
+    return waitUntilSettled<Payout>(this.http, id, path\`/payouts/\${id}\`, (p) => p.status === 'confirmed' || p.status === 'failed', options)
   }
 
   /** The payout's audit trail, newest first. */

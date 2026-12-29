@@ -1,6 +1,8 @@
 // GENERATED — DO NOT EDIT. Run `pnpm generate` to regenerate.
 import type { HttpClient, RequestOptions } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import { path } from '../core/path.js'
+import { type WaitOptions, waitUntilSettled } from '../core/wait.js'
 import type {
   Bytes32,
   CreatePaymentRequest,
@@ -76,7 +78,8 @@ export interface ListPaymentsParams {
    */
   expiring_within?: number
   /**
-   * Cursor paging: the previous page's `meta.next_cursor`. Walks the collection by
+   * Cursor paging: `''` (sent, empty) for the first page, then the previous page's
+   * `meta.next_cursor`. The gateway returns a cursor only when `after` is present. Walks the collection by
    * `-created_at` at a constant cost per page, with no total count; the last page has no
    * `next_cursor`. Not combinable with `page` or another `sort` (422 `invalid_cursor`).
    * Omit it for page-number paging.
@@ -155,9 +158,42 @@ export class PaymentsResource {
     return this.http.getPaginated(`/payments${buildQuery(params)}`)
   }
 
+  /**
+   * Every payment matching the filters, newest first, as an async iterator: pages are fetched
+   * by cursor as the loop asks for them, 100 at a time unless `per_page` says otherwise.
+   * `after` starts from a cursor you kept. `page` is refused.
+   *
+   * ```ts
+   * for await (const payment of client.payments.listAll({ status: 'authorized' })) handle(payment)
+   * ```
+   */
+  listAll(params: Omit<ListPaymentsParams, 'page'> = {}): AsyncGenerator<Payment, void, undefined> {
+    return followCursor((p) => this.list(p), { per_page: 100, ...params }, params.after ?? '')
+  }
+
   /** Fetch a payment's current state (DB status + live on-chain balances + transactions). */
   get(id: Bytes32): Promise<PaymentDetail> {
     return this.http.get(path`/payments/${id}`, 'id')
+  }
+
+  /**
+   * Poll the payment until `in_flight` is false, and return it as last read.
+   *
+   * It says that nothing is moving any more, NOT that the operation succeeded: read
+   * `status` and `last_error_code` for that. Reads at once, then every
+   * `interval` ms (3 000); a read that gets no answer, a 429 (its `Retry-After` is
+   * honoured) or a 5xx is made again, any other error is raised. After `timeout` ms
+   * (300 000) it rejects with a `WaitTimeoutError` carrying the last payment read; the
+   * operation may still complete.
+   */
+  waitUntilSettled(id: Bytes32, options?: WaitOptions): Promise<PaymentDetail> {
+    return waitUntilSettled<PaymentDetail>(
+      this.http,
+      id,
+      path`/payments/${id}`,
+      (p) => p.in_flight === false,
+      options,
+    )
   }
 
   /**
