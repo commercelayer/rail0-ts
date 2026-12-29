@@ -42,10 +42,10 @@ await merchant.auth.login(MERCHANT_KEY, 'api.rail0.xyz') // the payee's account 
 
 // 1. Buyer creates the payment (mode: authorize → escrow). payer MUST be the session address.
 const payment = await buyer.payments.create({
-  chain_id: 8453,
+  chain_id: 5042, // Arc; Arc Testnet is 5042002
   mode: 'authorize',
   amount: '50.00', // human decimal — the gateway converts to base units
-  token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  token: '0x3600000000000000000000000000000000000000', // USDC on Arc
   payer: addressFromPrivateKey(BUYER_KEY),
   payee: addressFromPrivateKey(MERCHANT_KEY),
 })
@@ -67,7 +67,12 @@ await merchant.payments.authorize(payment.rail0_id, {
   }),
 })
 
-// 4. Merchant captures once the order is fulfilled.
+// 4. The submit only queues the broadcast: wait for the outcome before capturing. Settled is
+//    not success, so check the status.
+const authorized = await merchant.payments.waitUntilSettled(payment.rail0_id)
+if (authorized.status !== 'authorized') throw new Error(`not authorized: ${authorized.last_error_code}`)
+
+// 5. Merchant captures once the order is fulfilled.
 const capPrep = await merchant.payments.capturePrepare(payment.rail0_id, '50.00')
 await merchant.payments.capture(payment.rail0_id, {
   signed_transaction: signTransaction(capPrep.unsigned_transaction!, MERCHANT_KEY, {
@@ -77,8 +82,8 @@ await merchant.payments.capture(payment.rail0_id, {
   }),
 })
 
-// Inspect live state at any point (either participant can read it).
-const detail = await merchant.payments.get(payment.rail0_id)
+// Wait again for the capture (either participant can read the payment).
+const detail = await merchant.payments.waitUntilSettled(payment.rail0_id)
 console.log(detail.status, detail.capturable_amount, detail.refundable_amount)
 ```
 
@@ -1044,6 +1049,10 @@ a list, not an object, or a record without its `id` (a session without its `toke
 carries `.status`, `.method` and `.path`, never the body, and is never retried. After a write
 the operation may have been carried out: read the resource back before repeating it. A
 sign-in answered without a token leaves the client's current session in place.
+
+**`RedirectRefusedError`** is a write (POST, PUT, PATCH, DELETE) answered with a redirect. It is
+not sent on, so it was not carried out: set `baseUrl` to the final address. Reads follow
+redirects.
 
 ### Ids in request paths
 

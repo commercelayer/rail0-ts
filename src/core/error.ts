@@ -131,6 +131,27 @@ export class UnexpectedResponseError extends Error {
 }
 
 /**
+ * The server answered a write (POST, PUT, PATCH, DELETE) with a redirect, and the write was
+ * not sent on: it was not carried out. Following one can turn the write into a GET, whose
+ * 200 would read as done. Set `baseUrl` to the final address, often `https://` for `http://`.
+ */
+export class RedirectRefusedError extends Error {
+  readonly method: string
+  /** The request path, without its query. */
+  readonly path: string
+
+  constructor(method: string, path: string) {
+    const route = path.replace(/\?.*$/, '')
+    super(
+      `${method} ${route} was answered with a redirect and was not sent on: set baseUrl to the final address`,
+    )
+    this.name = 'RedirectRefusedError'
+    this.method = method
+    this.path = route
+  }
+}
+
+/**
  * `waitUntilSettled` reached its deadline. It says nothing about the operation, which may
  * still complete: read the record again before repeating anything.
  */

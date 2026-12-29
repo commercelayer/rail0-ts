@@ -30,7 +30,8 @@ export type Rail0Operation =
  * build. `payment` is the record the caller already has (from `create()` or `get()`);
  * `operation` is the prepare it called; `amount` is the human decimal it passed to
  * `capturePrepare` / `refundPrepare`, and is REQUIRED for those two.
- * `payment.rail0_contract` is REQUIRED too: the transaction's `to` is always checked.
+ * The payment's `chain_id`, `rail0_id` and `rail0_contract` are REQUIRED too: a check
+ * with nothing to compare against refuses, it is never skipped.
  */
 export interface TxExpectation {
   payment: {
@@ -203,12 +204,14 @@ function checkCalldataCall(data: string, operation: string, wantBaseUnits: strin
  * All eight RAIL0 operations take `bytes32 paymentId` first, so under ABI encoding the
  * id always occupies bytes 4..36 of the calldata. A hostile gateway's most profitable
  * swap is `approve(spender, MAX)` on the token contract, which this rejects: approve's
- * first argument is a left-padded address, so it cannot be a rail0_id. Skipped only
- * when there is no usable rail0_id to compare against.
+ * first argument is a left-padded address, so it cannot be a rail0_id. A payment
+ * without a usable rail0_id is refused: there would be nothing to compare with.
  */
 function checkCalldataPaymentId(data: string, rail0Id: string | null | undefined) {
   const want = stripHex(rail0Id ?? '')
-  if (want.length !== WORD_LEN) return
+  if (!/^[0-9a-f]{64}$/.test(want)) {
+    refuse("cannot check which payment the call acts on without the payment's rail0_id")
+  }
   const raw = stripHex(data)
   if (raw.length < SELECTOR_LEN + WORD_LEN) {
     refuse(`calldata is ${raw.length} hex chars, too short to carry a paymentId`)
@@ -316,7 +319,10 @@ export function verifyUnsignedTransaction(
     )
   }
 
-  if (payment.chain_id && Number(tx.chain_id) !== payment.chain_id) {
+  if (!payment.chain_id) {
+    refuse("cannot check the transaction's chain without the payment's chain_id")
+  }
+  if (Number(tx.chain_id) !== payment.chain_id) {
     refuse(
       `transaction targets chain ${tx.chain_id} but this payment is on chain ${payment.chain_id}`,
     )

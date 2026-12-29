@@ -223,26 +223,28 @@ describe('verifyUnsignedTransaction', () => {
     )
   })
 
-  it('skips the comparisons the payment record cannot support, but never the value or `to`', () => {
-    const sparse = { payment: { rail0_contract: RAIL0_CONTRACT }, operation: 'void' }
-    expect(() => verifyUnsignedTransaction(unsigned(), sparse)).not.toThrow()
-    expect(() => verifyUnsignedTransaction(unsigned({ value: 1 }), sparse)).toThrow(
-      /attaches native currency/,
-    )
-    // No usable rail0_id: nothing to assert rather than a false alarm.
-    for (const rail0_id of ['', '0x', 'not-an-id', '0xabc', null]) {
-      expect(() =>
-        verifyUnsignedTransaction(unsigned(), {
-          payment: { rail0_id, rail0_contract: RAIL0_CONTRACT },
-          operation: 'void',
-        }),
-      ).not.toThrow()
+  it('refuses a payment record that cannot back a comparison', () => {
+    const check = (changes: object) => () =>
+      verifyUnsignedTransaction(unsigned(), {
+        payment: { ...payment, ...changes },
+        operation: 'void',
+      })
+    expect(check({})).not.toThrow()
+    for (const chain_id of [undefined, null, 0]) {
+      expect(check({ chain_id })).toThrow(/without the payment's chain_id/)
     }
-    // …but the recipient is never skipped: without the contract there is nothing to hold
-    // `to` to, so the check refuses.
-    expect(() => verifyUnsignedTransaction(unsigned(), { payment: {}, operation: 'void' })).toThrow(
-      /without the payment's rail0_contract/,
-    )
+    for (const rail0_id of [
+      undefined,
+      null,
+      '',
+      '0x',
+      'not-an-id',
+      '0xabc',
+      `0x${'zz'.repeat(32)}`,
+    ]) {
+      expect(check({ rail0_id })).toThrow(/without the payment's rail0_id/)
+    }
+    expect(check({ rail0_contract: null })).toThrow(/without the payment's rail0_contract/)
   })
 
   // S1: a missing / "" / null `to` used to skip the comparison, and the signer then

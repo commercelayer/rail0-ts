@@ -9,6 +9,7 @@ export {
   describeError,
   PayoutSubmitError,
   Rail0ApiError,
+  RedirectRefusedError,
   UnexpectedResponseError,
   WaitTimeoutError,
 } from './core/error.js'

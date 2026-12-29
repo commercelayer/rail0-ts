@@ -1,5 +1,5 @@
 import { throttleDelayMs } from './backoff.js'
-import { Rail0ApiError, UnexpectedResponseError } from './error.js'
+import { Rail0ApiError, RedirectRefusedError, UnexpectedResponseError } from './error.js'
 import { redact } from './redact.js'
 
 /** One log record emitted by the HTTP client per request attempt. */
@@ -411,6 +411,8 @@ export class HttpClient {
           headers: this.requestHeaders(options),
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: controller.signal,
+          // A followed redirect can turn a write into a GET: see RedirectRefusedError.
+          redirect: method === 'GET' ? 'follow' : 'manual',
         })
       } catch (err) {
         release()
@@ -428,6 +430,26 @@ export class HttpClient {
         })
         if (willRetry) continue
         throw err
+      }
+
+      // A browser hides the status of an unfollowed redirect behind this type.
+      if (
+        response.type === 'opaqueredirect' ||
+        (method !== 'GET' && [301, 302, 303, 307, 308].includes(response.status))
+      ) {
+        release()
+        controller.abort() // Nobody reads the body: let the connection go.
+        const error = new RedirectRefusedError(method, path)
+        this.log({
+          method,
+          url,
+          requestBody: body,
+          status: response.status,
+          durationMs: Date.now() - start,
+          error,
+          ...(trackAttempts ? { attempt, willRetry: false } : {}),
+        })
+        throw error
       }
 
       if (!response.ok) {
