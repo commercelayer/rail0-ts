@@ -906,7 +906,15 @@ const deadlineSeconds = p90 == null ? 15 * 60 : Math.max(3 * p90, 60)
 
 ### `client.auth`
 
-`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(privateKeyHex, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(privateKeyHex, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(privateKeyHex, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`).
+`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(privateKeyHex, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(privateKeyHex, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(privateKeyHex, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`) · `signup({ name, email, address })` → `{ status }` · `claimWithKey(privateKeyHex, domain, { token, terms_version }, chainId?)` / `claim({ token, message, signature, terms_version })` → `AuthResponse`.
+
+**`signup` and `claim` open a merchant account.** `signup` asks for one: the gateway emails a link to `email`, and answers `check_your_email` whether or not that email already has an account. The wallet named by `address` then claims it with the token of the link (what follows the `#`): `claimWithKey` signs the proof from its private key; `claim` takes a message you had signed elsewhere, which must carry `CLAIM_STATEMENT`. Any other wallet is refused `422 signer_mismatch`. On success the client holds the new session, as after `login`. Both are sent without the client's own session (with an operator's, `/signup` is an invite, a different operation). A gateway that does not offer sign-up answers `404`.
+
+```ts
+await client.auth.signup({ name: 'Acme', email: 'ops@acme.example', address: addressFromPrivateKey(MERCHANT_KEY) })
+// … the link arrives: https://…/claim#<token>
+await client.auth.claimWithKey(MERCHANT_KEY, 'api.rail0.xyz', { token, terms_version: 'v1' })
+```
 
 **`login` and `verify` authenticate the client they run on.** On success the token is installed on that client, and still returned in `AuthResponse` for callers that persist it; a failed call leaves the current token untouched. A server that verifies *someone else's* signature (relaying a user's sign-in) therefore holds that user's session on the client afterwards — use one client per sign-in there (as a per-request client already does), or clear it with `setAuthToken(null)`.
 

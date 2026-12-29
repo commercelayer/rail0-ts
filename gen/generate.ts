@@ -1117,6 +1117,32 @@ export interface AnalyticsRow {
   transactions?: number | null
 }
 
+// ── Onboarding ───────────────────────────────────────────────────────
+/** The body of \`auth.signup\` (POST /signup). */
+export interface SignupRequest {
+  /** The account's name, 1–100 characters, unique among accounts. */
+  name: string
+  /** One bare address; the link to finish the sign-up is sent here. */
+  email: string
+  /** The merchant's own wallet: the claim must be signed by it. */
+  address: Address
+}
+/** The one answer of a sign-up, whether or not the email is already registered. */
+export interface SignupResponse {
+  /** \`check_your_email\`. */
+  status: string
+}
+/** The body of \`auth.claim\` (POST /claim). */
+export interface ClaimRequest {
+  /** The token of the emailed link: what follows the \`#\`. */
+  token: string
+  /** EIP-4361 message by the request's wallet, carrying \`CLAIM_STATEMENT\`. */
+  message: string
+  signature: string
+  /** The version of the terms the merchant accepted. */
+  terms_version: string
+}
+
 // ── Pagination ───────────────────────────────────────────────────────
 export interface PageMeta {
   page: number

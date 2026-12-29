@@ -2,6 +2,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import type { HttpClient } from '../core/http.js'
 import { privateKeyBytes } from '../core/private-key.js'
+import type { ClaimRequest, SignupRequest, SignupResponse } from './types.js'
 
 // ================================================================
 //  Types
@@ -100,6 +101,12 @@ export const WALLET_LINK_STATEMENT = 'Add this wallet to your RAIL0 account'
  */
 export const REVOKE_ALL_STATEMENT = 'Sign out of RAIL0 everywhere'
 
+/**
+ * The SIWE statement for claiming the account of a sign-up or an invite — `POST /claim`.
+ * Bound to its endpoint like the ones above.
+ */
+export const CLAIM_STATEMENT = 'Claim this RAIL0 merchant account with this wallet'
+
 export function buildSiweMessage(params: SiweMessageParams): string {
   const statement =
     params.statement === undefined || params.statement === '' ? '\n' : `\n${params.statement}\n`
@@ -189,6 +196,16 @@ export function personalSign(privateKeyHex: string, message: string): string {
   out.set(s, 32)
   out[64] = v
   return `0x${bytesToHex(out)}`
+}
+
+/** The session body of `POST /auth` and `POST /claim`. */
+interface SessionBody {
+  token: string
+  address: string
+  account_id: string | null
+  name: string | null
+  expires_at: string
+  admin?: boolean
 }
 
 // ================================================================
@@ -292,25 +309,68 @@ export class AuthResource {
    */
   verify(message: string, signature: string): Promise<AuthResponse> {
     return this.http
-      .post<{
-        token: string
-        address: string
-        account_id: string | null
-        name: string | null
-        expires_at: string
-        admin?: boolean
-      }>('/auth', { message, signature }, 'token')
-      .then((r) => {
-        this.http.setAuthToken(r.token)
-        return {
-          token: r.token,
-          address: r.address,
-          accountId: r.account_id,
-          name: r.name,
-          expiresAt: r.expires_at,
-          admin: r.admin === true,
-        }
-      })
+      .post<SessionBody>('/auth', { message, signature }, 'token')
+      .then((r) => this.holdSession(r))
+  }
+
+  /** Install the session on this client and return it. */
+  private holdSession(r: SessionBody): AuthResponse {
+    this.http.setAuthToken(r.token)
+    return {
+      token: r.token,
+      address: r.address,
+      accountId: r.account_id,
+      name: r.name,
+      expiresAt: r.expires_at,
+      admin: r.admin === true,
+    }
+  }
+
+  /**
+   * POST /signup — ask for a merchant account. The gateway emails a link to `email`; the
+   * wallet at `address` then claims the account with it ({@link claimWithKey}).
+   *
+   * Sent WITHOUT this client's session: with an operator's token the same route is an
+   * invite, a different operation. The answer is the same whether or not the email is
+   * already registered; a name or wallet already taken is a 409 (`account_name_taken`,
+   * `account_wallet_taken`). A gateway that does not offer sign-up answers 404.
+   */
+  signup(params: SignupRequest): Promise<SignupResponse> {
+    return this.http.post('/signup', params, 'object', { anonymous: true })
+  }
+
+  /**
+   * POST /claim — turn the emailed link into an account, with a SIWE proof you signed
+   * yourself (a browser wallet): `message` must carry {@link CLAIM_STATEMENT} and be signed
+   * by the wallet the sign-up named, any other is 422 `signer_mismatch`.
+   *
+   * On success the session is installed on this client, as after {@link verify}. A failed
+   * claim leaves the current token untouched. Sent without this client's session.
+   */
+  claim(params: ClaimRequest): Promise<AuthResponse> {
+    return this.http
+      .post<SessionBody>('/claim', params, 'token', { anonymous: true })
+      .then((r) => this.holdSession(r))
+  }
+
+  /**
+   * {@link claim} from a private key, like {@link login}: fetches a nonce, builds and signs
+   * the message, and posts it with the link's token.
+   *
+   * @param privateKeyHex - private key of the wallet the sign-up named
+   * @param domain - host of the API server, e.g. "api.rail0.xyz"
+   * @param link - `token`: what follows the `#` in the emailed link; `terms_version`: the
+   *   version of the terms the merchant accepted
+   * @param chainId - same meaning and default as {@link login}
+   */
+  async claimWithKey(
+    privateKeyHex: string,
+    domain: string,
+    link: Pick<ClaimRequest, 'token' | 'terms_version'>,
+    chainId = 1,
+  ): Promise<AuthResponse> {
+    const proof = await this.signProof(privateKeyHex, domain, chainId, CLAIM_STATEMENT)
+    return this.claim({ ...proof, token: link.token, terms_version: link.terms_version })
   }
 
   /**
@@ -369,9 +429,9 @@ export class AuthResource {
   }
 
   /**
-   * The shared core of the three handshakes. Everything but the STATEMENT is
+   * The shared core of the four handshakes. Everything but the STATEMENT is
    * identical, which is exactly why the statement is a parameter and never a
-   * default: see the note on the two constants above.
+   * default: see the notes on the constants above.
    */
   private async signProof(
     privateKeyHex: string,
