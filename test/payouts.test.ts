@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Rail0Client } from '../src/client.js'
-import { describeError, PayoutSubmitError } from '../src/core/error.js'
+import { describeError, PayoutSubmitError, UnexpectedResponseError } from '../src/core/error.js'
 import { PAYOUT_DETAILS_CONFIRMATION } from '../src/resources/payout_destinations.js'
 import type {
   CreatePayoutDestinationRequest,
@@ -713,7 +713,9 @@ describe('payout resources', () => {
     })
 
     it('hits each write route with its body', async () => {
-      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(makePayout()))
+      const spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (url) => json(/events/.test(String(url)) ? [] : makePayout()))
       await client.payouts.prepare({ destination_id: DEST_ID, amount: 'all' })
       await client.payouts.prepare({ destination_id: DEST_ID, purpose: 'proof' })
       await client.payouts.submit(PAYOUT_ID, { signed_transaction: '0x02ab' })
@@ -832,6 +834,31 @@ describe('payout resources', () => {
         .catch((e: unknown) => e)
       expect(err).toBeInstanceOf(PayoutSubmitError)
       expect(err).toMatchObject({ payoutId: PAYOUT_ID, cause })
+    })
+
+    it('prepareAndSubmit names the payout when the submit answer is not a payout', async () => {
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(json(makePayout(), 201))
+        .mockResolvedValueOnce(new Response('<html>', { status: 202 }))
+      const err = await client.payouts
+        .prepareAndSubmit({ destination_id: DEST_ID, amount: '25.5' }, PRIVATE_KEY, { decimals: 6 })
+        .catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PayoutSubmitError)
+      expect(err).toMatchObject({ payoutId: PAYOUT_ID })
+      expect((err as Error).cause).toBeInstanceOf(UnexpectedResponseError)
+    })
+
+    it('prepareAndSubmit refuses a network fee above maxFeeWei, before submitting', async () => {
+      const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(makePayout(), 201))
+      await expect(
+        client.payouts.prepareAndSubmit({ destination_id: DEST_ID, amount: '25.5' }, PRIVATE_KEY, {
+          decimals: 6,
+          maxFeeWei: 1n,
+        }),
+      ).rejects.toThrow(
+        'refusing to sign: the network fee could reach 130000000000000 wei, above your limit of 1',
+      )
+      expect(spy).toHaveBeenCalledTimes(1)
     })
 
     it('prepareAndSubmit refuses a payout for more than asked, before submitting', async () => {

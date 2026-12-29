@@ -327,7 +327,7 @@ describe('resource alignment', () => {
     it('PATCHes /payments/:id with the description and returns the PaymentDetail', async () => {
       const spy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(ok({ rail0_id: RAIL0_ID, description: 'Order #42' }))
+        .mockResolvedValueOnce(ok({ id: 'pay-uuid', rail0_id: RAIL0_ID, description: 'Order #42' }))
       const detail = await client.payments.update(RAIL0_ID, { description: 'Order #42' })
       expect(detail.description).toBe('Order #42')
 
@@ -340,7 +340,7 @@ describe('resource alignment', () => {
     it('sends an explicit null to clear the description', async () => {
       const spy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(ok({ rail0_id: RAIL0_ID, description: null }))
+        .mockResolvedValueOnce(ok({ id: 'pay-uuid', rail0_id: RAIL0_ID, description: null }))
       const detail = await client.payments.update(RAIL0_ID, { description: null })
       expect(detail.description).toBeNull()
 
@@ -356,7 +356,7 @@ describe('resource alignment', () => {
     it('sends the Idempotency-Key header only when provided', async () => {
       const spy = vi
         .spyOn(globalThis, 'fetch')
-        .mockImplementation(async () => ok({ rail0_id: RAIL0_ID }))
+        .mockImplementation(async () => ok({ id: 'pay-uuid', rail0_id: RAIL0_ID }))
       const body = {
         chain_id: 84532,
         mode: 'charge' as const,

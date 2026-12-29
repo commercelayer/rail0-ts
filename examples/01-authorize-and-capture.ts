@@ -40,10 +40,10 @@ try {
 
   // 1. Buyer creates the payment (mode: authorize → escrow). payer MUST be the session.
   const created = await buyer.payments.create({
-    chain_id: 8453,
+    chain_id: 5042, // Arc; Arc Testnet is 5042002
     mode: 'authorize',
     amount: '50.00', // human decimal — the gateway converts to base units
-    token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', // USDC on Base
+    token: '0x3600000000000000000000000000000000000000', // USDC on Arc
     payer: addressFromPrivateKey(BUYER_KEY),
     payee: addressFromPrivateKey(MERCHANT_KEY),
   })
@@ -69,7 +69,14 @@ try {
   })
   console.log('Authorize submitted:', authTx.status)
 
-  // 4. Merchant captures once the order is fulfilled (funds escrow → merchant).
+  // 4. The submit only queues the broadcast: wait for the outcome before capturing.
+  //    Settled is not success, so check the status.
+  const authorized = await merchant.payments.waitUntilSettled(id)
+  if (authorized.status !== 'authorized') {
+    throw new Error(`not authorized: ${authorized.last_error_code}`)
+  }
+
+  // 5. Merchant captures once the order is fulfilled (funds escrow → merchant).
   const capPrep = await merchant.payments.capturePrepare(id, '50.00')
   const capTx = await merchant.payments.capture(id, {
     signed_transaction: signTransaction(capPrep.unsigned_transaction as string, MERCHANT_KEY, {
@@ -80,8 +87,8 @@ try {
   })
   console.log('Capture submitted:', capTx.status)
 
-  // Inspect the live on-chain state at any point (either participant can read it).
-  const detail = await merchant.payments.get(id)
+  // Wait again for the capture (either participant can read the payment).
+  const detail = await merchant.payments.waitUntilSettled(id)
   console.log('Status:', detail.status, '— refundable:', detail.refundable_amount)
 } catch (err) {
   if (err instanceof Rail0ApiError) console.error(`[${err.code}] ${err.message}`)

@@ -29,7 +29,7 @@ export class PaymentMethodsResource {
    * `deactivated_by`. An unknown account/address yields an empty array. No pagination.
    */
   list(query: PaymentMethodsQuery): Promise<PaymentMethodWallet[]> {
-    return this.http.get(`/payment_methods${buildQuery(query)}`)
+    return this.http.get(`/payment_methods${buildQuery(query)}`, 'list')
   }
 }
 

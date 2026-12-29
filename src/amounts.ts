@@ -7,7 +7,8 @@
 /**
  * toBaseUnits converts a human decimal amount ("1.50") to its base-unit integer
  * string ("1500000") for the given decimals. Throws on a malformed amount, negative
- * decimals, or more fractional digits than the token has.
+ * decimals, or more fractional digits than the token has. Trailing zeros of the fraction
+ * do not count, as on the gateway: "10.50000000" is 10.5 on any token that can express it.
  *
  * It used to TRUNCATE the extra digits, and that was the wrong answer for the one thing
  * this function is for: the gateway answers 422 on an amount a token cannot express, so
@@ -23,7 +24,8 @@ export function toBaseUnits(human: string, decimals: number): string {
   if (!/^\d+(\.\d+)?$/.test(s)) {
     throw new Error(`invalid amount: ${human}`)
   }
-  const [whole, frac = ''] = s.split('.')
+  const [whole, digits = ''] = s.split('.')
+  const frac = digits.replace(/0+$/, '')
   if (frac.length > decimals) {
     throw new Error(
       `amount ${human} has ${frac.length} decimal places, but this token has ${decimals}`,

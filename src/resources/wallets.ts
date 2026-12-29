@@ -56,7 +56,7 @@ export class WalletsResource {
 
   /** Fetch a single wallet by UUID or 0x address. */
   get(account_id: string, id_or_address: string): Promise<Wallet> {
-    return this.http.get(path`/accounts/${account_id}/wallets/${id_or_address}`)
+    return this.http.get(path`/accounts/${account_id}/wallets/${id_or_address}`, 'id')
   }
 
   /**
@@ -70,7 +70,7 @@ export class WalletsResource {
    * `wallet_add_unavailable` until the merchant wallet-management section lands.
    */
   create(account_id: string, params: CreateWalletRequest): Promise<Wallet> {
-    return this.http.post(path`/accounts/${account_id}/wallets`, params)
+    return this.http.post(path`/accounts/${account_id}/wallets`, params, 'id')
   }
 
   /**
@@ -87,7 +87,7 @@ export class WalletsResource {
    * lifts it.
    */
   update(account_id: string, id: string, params: UpdateWalletRequest): Promise<Wallet> {
-    return this.http.patch(path`/accounts/${account_id}/wallets/${id}`, params)
+    return this.http.patch(path`/accounts/${account_id}/wallets/${id}`, params, 'id')
   }
 
   /**
@@ -96,12 +96,15 @@ export class WalletsResource {
    * another wallet than the session's own with 403 `not_your_wallet`.
    */
   delete(account_id: string, id: string): Promise<void> {
-    return this.http.delete(path`/accounts/${account_id}/wallets/${id}`)
+    return this.http.delete(path`/accounts/${account_id}/wallets/${id}`, 'nothing')
   }
 
   /** Read a wallet's live on-chain balances (native + tokens). */
   balances(account_id: string, id: string, params?: WalletBalancesParams): Promise<WalletBalances> {
-    return this.http.get(path`/accounts/${account_id}/wallets/${id}/balances` + buildQuery(params))
+    return this.http.get(
+      path`/accounts/${account_id}/wallets/${id}/balances` + buildQuery(params),
+      'object',
+    )
   }
 
   // ── Accepted tokens ────────────────────────────────────────────────
@@ -114,6 +117,8 @@ export class WalletsResource {
   // `token_id` on remove/enable/disable is the TOKEN's UUID (as returned in
   // WalletTokenHolding.token), NOT an id of the holding row — the gateway looks
   // the holding up by (wallet, token). A non-UUID is a clean 404.
+  //
+  // A holding has no `id` of its own, so these calls only require an object back.
   //
   // Owner only, and only on the wallet the session signed in with: another wallet of
   // the same account is refused 403 `not_your_wallet`.
@@ -129,7 +134,7 @@ export class WalletsResource {
     id: string,
     params: AddWalletTokenRequest,
   ): Promise<WalletTokenHolding> {
-    return this.http.post(path`/accounts/${account_id}/wallets/${id}/tokens`, params)
+    return this.http.post(path`/accounts/${account_id}/wallets/${id}/tokens`, params, 'object')
   }
 
   /**
@@ -141,12 +146,19 @@ export class WalletsResource {
    * wallet then accepts nothing, and the gateway clears the flag with it.
    */
   removeToken(account_id: string, id: string, token_id: string): Promise<void> {
-    return this.http.delete(path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}`)
+    return this.http.delete(
+      path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}`,
+      'nothing',
+    )
   }
 
   /** Re-enable an EXISTING holding. 404 when the wallet has none for the token — use addToken to create one. */
   enableToken(account_id: string, id: string, token_id: string): Promise<WalletTokenHolding> {
-    return this.http.patch(path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}/enable`)
+    return this.http.patch(
+      path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}/enable`,
+      undefined,
+      'object',
+    )
   }
 
   /**
@@ -155,7 +167,11 @@ export class WalletsResource {
    * other holdings are active (the last active one can be disabled, flag and all).
    */
   disableToken(account_id: string, id: string, token_id: string): Promise<WalletTokenHolding> {
-    return this.http.patch(path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}/disable`)
+    return this.http.patch(
+      path`/accounts/${account_id}/wallets/${id}/tokens/${token_id}/disable`,
+      undefined,
+      'object',
+    )
   }
 }
 

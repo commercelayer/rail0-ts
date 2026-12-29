@@ -32,7 +32,7 @@ describe('resource paths', () => {
     const spy = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(
-        async () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+        async () => new Response('{"id":"x"}', { headers: { 'content-type': 'application/json' } }),
       )
     const client = new Rail0Client({ baseUrl: 'https://api.test' })
 

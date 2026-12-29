@@ -42,10 +42,10 @@ await merchant.auth.login(MERCHANT_KEY, 'api.rail0.xyz') // the payee's account 
 
 // 1. Buyer creates the payment (mode: authorize → escrow). payer MUST be the session address.
 const payment = await buyer.payments.create({
-  chain_id: 8453,
+  chain_id: 5042, // Arc; Arc Testnet is 5042002
   mode: 'authorize',
   amount: '50.00', // human decimal — the gateway converts to base units
-  token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  token: '0x3600000000000000000000000000000000000000', // USDC on Arc
   payer: addressFromPrivateKey(BUYER_KEY),
   payee: addressFromPrivateKey(MERCHANT_KEY),
 })
@@ -67,7 +67,12 @@ await merchant.payments.authorize(payment.rail0_id, {
   }),
 })
 
-// 4. Merchant captures once the order is fulfilled.
+// 4. The submit only queues the broadcast: wait for the outcome before capturing. Settled is
+//    not success, so check the status.
+const authorized = await merchant.payments.waitUntilSettled(payment.rail0_id)
+if (authorized.status !== 'authorized') throw new Error(`not authorized: ${authorized.last_error_code}`)
+
+// 5. Merchant captures once the order is fulfilled.
 const capPrep = await merchant.payments.capturePrepare(payment.rail0_id, '50.00')
 await merchant.payments.capture(payment.rail0_id, {
   signed_transaction: signTransaction(capPrep.unsigned_transaction!, MERCHANT_KEY, {
@@ -77,8 +82,8 @@ await merchant.payments.capture(payment.rail0_id, {
   }),
 })
 
-// Inspect live state at any point (either participant can read it).
-const detail = await merchant.payments.get(payment.rail0_id)
+// Wait again for the capture (either participant can read the payment).
+const detail = await merchant.payments.waitUntilSettled(payment.rail0_id)
 console.log(detail.status, detail.capturable_amount, detail.refundable_amount)
 ```
 
@@ -119,14 +124,18 @@ All client-side, over `@noble` (no ethers/viem).
 | `signRefund(key, transaction, { payment, amount })` | Payee signs the refund payload from `refundPrepare` phase-1 — `signSigningPayload` on `.signing_payload`. The two-argument form is **deprecated** |
 | `verifySigningPayload(payload, { payment, amount? }, signer?)` | The authorization pre-sign check on its own (for a signer that is not a local key — run it before handing the payload to a browser wallet's `eth_signTypedData_v4`) |
 | `packSignature(sig)` | Turn a `{ v, r, s }` into the `0x` r‖s‖v hex every `signature` field expects |
-| `signTransaction(unsignedJson, key, { payment, operation, amount? })` | Verify, then sign an unsigned EIP-1559 tx from any prepare step → raw hex for submit. The two-argument form signs blindly and is **deprecated** |
-| `verifyUnsignedTransaction(unsignedJson, { payment, operation, amount? }, signer?)` | The pre-sign check on its own (for a signer that is not a local key — a KMS, a hardware wallet) |
-| `signPayoutTransaction(unsignedJson, key, { payout, destination?, amount?, decimals?, maxAmount? })` | Verify, then sign a prepared payout's ERC-20 `transfer` → raw hex for `payouts.submit`. Always verified — there is no blind form (see [Payouts](#clientpayoutdestinations--clientpayouts-merchant-jwt)) |
+| `signTransaction(unsignedJson, key, { payment, operation, amount?, maxFeeWei? })` | Verify, then sign an unsigned EIP-1559 tx from any prepare step → raw hex for submit. The two-argument form signs blindly and is **deprecated** |
+| `verifyUnsignedTransaction(unsignedJson, { payment, operation, amount?, maxFeeWei? }, signer?)` | The pre-sign check on its own (for a signer that is not a local key — a KMS, a hardware wallet) |
+| `signPayoutTransaction(unsignedJson, key, { payout, destination?, amount?, decimals?, maxAmount?, maxFeeWei? })` | Verify, then sign a prepared payout's ERC-20 `transfer` → raw hex for `payouts.submit`. Always verified — there is no blind form (see [Payouts](#clientpayoutdestinations--clientpayouts-merchant-jwt)) |
 | `verifyPayoutTransaction(unsignedJson, { payout, … }, signer?)` | The payout pre-sign check on its own (for a browser wallet, a KMS, a hardware wallet) |
 | `signAuthorize` / `signCharge` | **Deprecated.** They rebuild the digest with the TransferWithAuthorization typehash, but every active deployment (v1.4.0) has the payer sign a ReceiveWithAuthorization, so the gateway answers `422 signer_mismatch`. Use `signPayment` / `signSigningPayload` with an expectation |
 | `signTransferWithAuthorization` / `signReceiveWithAuthorization` | Raw EIP-3009 transfer / receive signers |
 | `buildSiweMessage(params)` | Build the EIP-4361 text for a login or a wallet proof-of-ownership |
 | `addressFromPrivateKey(key)` | The EIP-55 checksummed address of a private key (`checksumAddress` is the deprecated old name — it never formatted an address) |
+
+**Private keys.** Every helper that takes one wants exactly 64 hex characters, `0x`
+optional (the signers also take 32 raw bytes). Anything else, a stray newline or a
+mistyped character included, throws without printing the key.
 
 **What the payload signers verify, and why.** An EIP-3009 authorization is a bearer
 instrument the **token** honours on its own, with no RAIL0 involvement, for up to its
@@ -204,6 +213,23 @@ empty or `null` `to` is always refused — even by the deprecated two-argument f
 because the RLP encoding of an empty recipient is a contract-creation transaction. `to` is a consistency check only — the address
 comes from the same gateway — which is why the calldata binding to this payment's id
 and operation is what closes a swapped transaction.
+
+**Capping the network fee.** The gas price and gas limit are the gateway's too. Pass
+`maxFeeWei` (a `bigint` or a decimal string) to `signTransaction`, `signPayoutTransaction`,
+`payouts.signAndSubmit` or `payouts.prepareAndSubmit`, and a transaction whose
+`gas_limit × max_fee_per_gas` exceeds it, or does not carry both, is refused. The unit is
+the chain's **native** base unit: on Arc that is USDC with **18** decimals, not the token's
+6, so 0.05 USDC is `50000000000000000n`. Without it the fee is not checked.
+
+```typescript
+signTransaction(prep.unsigned_transaction!, MERCHANT_KEY, {
+  payment,
+  operation: 'capture',
+  amount: '50.00',
+  maxFeeWei: 50_000_000_000_000_000n, // 0.05 USDC on Arc
+})
+```
+
 ## Amounts
 
 Amounts you **send** (`create`, `capturePrepare`, `refundPrepare`) are human
@@ -240,12 +266,15 @@ formatAmount('1500000', 6) // → '1.5'   (trailing zeros trimmed)
 ```
 
 `toBaseUnits` throws on fractional digits beyond `decimals` (the gateway would refuse the
-amount anyway) and on a malformed amount.
+amount anyway) and on a malformed amount. Trailing zeros do not count, as on the gateway:
+`'10.50000000'` is 10.5.
 
 A static **stablecoin registry** ships with the SDK — `stablecoins` (per chain: `chainId`
 and each token's `address`, `decimals`, `eip3009`/`eip2612` support), `chainInfo(chain)`,
 and `eip3009Tokens(chain)` / `eip2612Tokens(chain)`. It is a static table shipped with
-the SDK, not the gateway's catalogue — that is `tokens.list()`.
+the SDK, not the gateway's catalogue — that is `tokens.list()`. The chains: `ethereum`,
+`base`, `arbitrumOne`, `optimism`, `polygon`, `avalanche`, `celo`, `arc` (5042) and the
+testnets `arc-testnet`, `celo-sepolia`, `ethereum-sepolia`.
 
 ## API reference
 
@@ -303,6 +332,10 @@ capture, where the broadcast may already be in flight — those are never retrie
 **A success whose body is lost is an error.** When the connection is cut, or stalls past
 `timeout`, after the gateway has answered, the call rejects instead of returning an empty
 value; so does a success that arrives empty (a `204` aside).
+
+**So is a success with the wrong body.** HTML from a proxy, a list that is not an array, a
+payment without its `id`: the call rejects with an `UnexpectedResponseError` (see
+[Error handling](#error-handling)) and is never retried.
 
 **`maxRetries` repeats reads only.** A write that got no answer, or lost it, may have been
 carried out: read the payment or payout before sending it again.
@@ -376,6 +409,24 @@ await client.payments.capturePrepare(id, '50.00', { idempotencyKey: orderId })
 ```
 
 **Refund** is two-phase: `refundPrepare(id, { amount })` returns a `Transaction` carrying a `signing_payload`; sign it with `signRefund(key, phase1, { payment, amount })` (checked against the payment and the refund amount first), then `refundPrepare(id, { amount, signature })` returns the unsigned on-chain tx to sign + `refund()`. Phase 2 also takes an optional `reason` (a `RefundReason`: `requested_by_customer`, `order_cancelled`, `returned`, `out_of_stock`, `duplicate`, `fraudulent`, `other` — anything else is `422 unknown_refund_reason`) and `note` (a short message to the payer, at most 255 characters, `422 invalid_refund_note` beyond). Both are off-chain, not signed, and visible to both parties; the refund transaction reads them back as `refund_reason`, `refund_reason_description` and `refund_note`.
+
+**Waiting for the chain.** A submit answers before the transaction is mined.
+`waitUntilSettled(id, { timeout?, interval?, signal? })` reads the payment until `in_flight`
+is false and returns it: at once, then every `interval` ms (3 000), for up to `timeout` ms
+(300 000). It means that nothing is moving any more, **not** that the operation succeeded:
+read `status` and `last_error_code`. A read that gets no answer, a `429` (its `Retry-After`
+is honoured) or a 5xx is made again; any other error is raised at once. At the deadline it
+rejects with a `WaitTimeoutError` carrying the `id` and the `last` record read: the
+operation may still complete.
+
+```ts
+await client.payments.capture(id, { signed_transaction })
+const settled = await client.payments.waitUntilSettled(id)
+if (settled.last_error_code) console.error(settled.last_error_message)
+else console.log(settled.status) // 'captured'
+```
+
+`listAll(params?)` walks every payment matching the filters (see [Pagination](#pagination)).
 
 ### `client.wallets` (scoped by account, JWT)
 
@@ -550,13 +601,16 @@ later with the last id. `since` (ISO-8601) starts a first call without the backl
 takes one topic or an array. Events are kept 30 days and appear about two seconds after they
 happen; the subject is read when the page is served (null if it no longer exists).
 
+`listAll({ after?, since?, topic?, per_page? })` does that paging: it yields every event after
+`after` and ends once caught up.
+
 ```ts
-let after: string | undefined = lastHandledId
-for (;;) {
-  const page = await client.events.list({ after, topic: ['payments.captured', 'payouts.failed'] })
-  for (const e of page.data) handle(e)
-  after = page.data.at(-1)?.id ?? after
-  if (!page.meta.next_cursor) break
+for await (const e of client.events.listAll({
+  after: lastHandledId,
+  topic: ['payments.captured', 'payouts.failed'],
+})) {
+  await handle(e)
+  lastHandledId = e.id
 }
 ```
 
@@ -656,7 +710,11 @@ payout prepared for another destination or purpose.
 
 When its submit fails, `prepareAndSubmit` rejects with a `PayoutSubmitError`: the transfer
 was already signed and may be on its way. Read `payouts.get(err.payoutId)` before sending
-another one; `err.cause` is the original error (a `Rail0ApiError` when the gateway answered).
+another one; `err.cause` is the original error (a `Rail0ApiError` when the gateway refused it).
+
+`payouts.waitUntilSettled(id, options?)` polls until the payout is `confirmed` or `failed` and
+returns it, with the same options and errors as
+[`payments.waitUntilSettled`](#clientpayments): check which of the two it is.
 
 **Minimum and reserve.** `min_amount` is the venue's deposit minimum (base units): a
 payout below it is refused at prepare and again at submit with
@@ -709,7 +767,8 @@ first).
 `get(id)` · `events(id, params?)` · `prepare(params)` (`keep_refund_reserve`,
 `keep_gas_reserve` on a payout) · `submit(id, { signed_transaction })` ·
 `resend(id)` · `cancel(id)` · `submitByHash(id, { transaction_hash })` ·
-`signAndSubmit(payout, key, check?)` · `prepareAndSubmit(params, key, check?)`.
+`signAndSubmit(payout, key, check?)` · `prepareAndSubmit(params, key, check?)` ·
+`waitUntilSettled(id, options?)` · `listAll(params?)`.
 
 A deactivated account is read-only here: every payout and destination write is 403
 `account_deactivated`. Writes act for the destination's own wallet (403 `not_your_wallet`).
@@ -731,20 +790,21 @@ while (page.meta.links.next) {
 
 **Cursor paging** (`payments.list` and `payouts.list`). Offset pages count the whole
 collection and skip rows, so deep pages get slower; a cursor names the last row seen and
-costs the same on every page. Pass `after` — `''` for the first page, then the previous
-page's `meta.next_cursor` (read from `x-next-cursor`, or from the `next` link's `after`).
+costs the same on every page. Pass `after` — `''` for the first page (sent empty: without
+the parameter the gateway returns no cursor), then the previous page's `meta.next_cursor`
+(read from `x-next-cursor`, or from the `next` link's `after`).
 The last page has no `next_cursor`. A cursor walks newest first (`-created_at`) and
 carries no total: `page` or another `sort` beside it is a `422 invalid_cursor`, and
 `total` / `total_pages` only count the page itself. Without `after`, paging is by page
 number as above.
 
+`payments.listAll(params?)` and `payouts.listAll(params?)` do the walk: an async iterator over
+every row, with the filters of `list` except `page`. A page is fetched when the loop gets
+to it (100 rows unless `per_page` says otherwise), and a gateway that repeats a cursor is an
+error rather than an endless loop.
+
 ```ts
-let after: string | undefined = ''
-while (after !== undefined) {
-  const res = await client.payouts.list({ after, per_page: 100 })
-  for (const payout of res.data) handle(payout)
-  after = res.meta.next_cursor
-}
+for await (const payout of client.payouts.listAll({ status: 'confirmed' })) handle(payout)
 ```
 
 ### `client.disputes` (JWT)
@@ -891,7 +951,15 @@ const deadlineSeconds = p90 == null ? 15 * 60 : Math.max(3 * p90, 60)
 
 ### `client.auth`
 
-`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(privateKeyHex, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(privateKeyHex, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(privateKeyHex, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`).
+`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(privateKeyHex, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(privateKeyHex, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(privateKeyHex, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`) · `signup({ name, email, address })` → `{ status }` · `claimWithKey(privateKeyHex, domain, { token, terms_version }, chainId?)` / `claim({ token, message, signature, terms_version })` → `AuthResponse`.
+
+**`signup` and `claim` open a merchant account.** `signup` asks for one: the gateway emails a link to `email`, and answers `check_your_email` whether or not that email already has an account. The wallet named by `address` then claims it with the token of the link (what follows the `#`): `claimWithKey` signs the proof from its private key; `claim` takes a message you had signed elsewhere, which must carry `CLAIM_STATEMENT`. Any other wallet is refused `422 signer_mismatch`. On success the client holds the new session, as after `login`. Both are sent without the client's own session (with an operator's, `/signup` is an invite, a different operation). A gateway that does not offer sign-up answers `404`.
+
+```ts
+await client.auth.signup({ name: 'Acme', email: 'ops@acme.example', address: addressFromPrivateKey(MERCHANT_KEY) })
+// … the link arrives: https://…/claim#<token>
+await client.auth.claimWithKey(MERCHANT_KEY, 'api.rail0.xyz', { token, terms_version: 'v1' })
+```
 
 **`login` and `verify` authenticate the client they run on.** On success the token is installed on that client, and still returned in `AuthResponse` for callers that persist it; a failed call leaves the current token untouched. A server that verifies *someone else's* signature (relaying a user's sign-in) therefore holds that user's session on the client afterwards — use one client per sign-in there (as a per-request client already does), or clear it with `setAuthToken(null)`.
 
@@ -910,6 +978,14 @@ import { debugLogger } from '@commercelayer/rail0-sdk'
 const client = new Rail0Client({ baseUrl: 'https://api.rail0.xyz', logger: debugLogger })
 // [rail0] POST 202 https://.../payments/0x.../authorize 87ms
 ```
+
+`debugLogger` prints the bodies with their secrets masked: `token`, `shared_secret`,
+`signature`, `signed_transaction`, `message` and `private_key` read `[redacted]` at any
+depth; a `token` that is a contract address, as on a payment, is printed. **A custom logger gets the
+raw bodies**, session tokens and signed transactions included: mask them before storing.
+
+A logger that throws, or returns a promise that rejects, is ignored: it never changes the
+outcome of a request.
 
 ## Error handling
 
@@ -932,9 +1008,14 @@ try {
 ```
 
 **`.code` is the only field to branch on** — the specific condition, straight from the
-gateway's `code`. A body that is not JSON (a proxy's HTML 502) still yields one:
-`code: 'unknown_error'` with `detail: 'HTTP <status>'`. `.error` is a deprecated alias
-that always equals `.code`.
+gateway's `code`. An answer without one (a proxy's HTML 502, a JSON body that is not the
+gateway's) still yields `code: 'unknown_error'` with `detail: 'HTTP <status>'`. `.error` is
+a deprecated alias that always equals `.code`.
+
+`.body` is the whole error body as received, for the extras some codes carry: with
+`payout_in_progress`, `err.body?.payout_id` names the payout to follow. Nothing in it is
+masked; it is not enumerable, so printing the error does not print it. `undefined` when the
+body was not a JSON object.
 
 `.title` and `.detail` come from the gateway's error catalogue, so the same condition
 always reads the same way whichever endpoint surfaced it; `.detail` is written to be
@@ -954,13 +1035,24 @@ A **failed transaction** carries the same triple as `error_code`, `error_title` 
 `error_detail`, whether it reverted on-chain or was refused before broadcast.
 
 `.retryAfter` is the number of seconds parsed from the `Retry-After` response header
-on a `429` (the gateway's rate limiter advertises its window), or `undefined`. A `429` is
+on a `429` (the gateway's rate limiter advertises its window), or `undefined` (a value that
+is not a whole number of seconds, or is above a day, is ignored). A `429` is
 retried automatically only with `retryOn429: true` (see [Rate limits](#rate-limits));
 otherwise back off using this value.
 
 `err.hint` (or `describeError(code)`) is this SDK's own local advice, a *supplement* to
 `.detail` rather than a replacement — present only for codes worth adding a next step
 to, `undefined` otherwise.
+
+**`UnexpectedResponseError`** is a 2xx whose body is not what the call returns: not JSON, not
+a list, not an object, or a record without its `id` (a session without its `token`). It
+carries `.status`, `.method` and `.path`, never the body, and is never retried. After a write
+the operation may have been carried out: read the resource back before repeating it. A
+sign-in answered without a token leaves the client's current session in place.
+
+**`RedirectRefusedError`** is a write (POST, PUT, PATCH, DELETE) answered with a redirect. It is
+not sent on, so it was not carried out: set `baseUrl` to the final address. Reads follow
+redirects.
 
 ### Ids in request paths
 
@@ -1069,10 +1161,14 @@ gen/
 
 src/
   core/
-    error.ts      Rail0ApiError
+    error.ts      Rail0ApiError, UnexpectedResponseError, PayoutSubmitError, WaitTimeoutError, hints
     http.ts       HttpClient (fetch, timeout, retry, logging, getPaginated)
     backoff.ts    rate-limit wait (throttleDelayMs)
     path.ts       path-segment encoding for ids
+    paginate.ts   cursor walk behind listAll
+    wait.ts       polling behind waitUntilSettled
+    private-key.ts  the one private-key decoder
+    redact.ts     masks secrets for debugLogger
   resources/
     types.ts      gateway-vocabulary types (Payment, Dispute, Webhook, …)
     payments.ts   PaymentsResource (lifecycle + disputes)

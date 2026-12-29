@@ -1,4 +1,5 @@
-import type { ApiErrorBody } from '../resources/types.js'
+/** `value` when it is a string, else undefined: an error body can hold anything. */
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
 export class Rail0ApiError extends Error {
   readonly status: number
@@ -10,6 +11,9 @@ export class Rail0ApiError extends Error {
    * was trimmed to exactly code/title/detail and the `error`/`status` aliases were
    * deleted rather than dual-sent (rail0-gateway#252), so a fallback would only ever
    * read fields that cannot arrive.
+   *
+   * `unknown_error` when the answer names none: a proxy's HTML page, an empty body, JSON
+   * that is not the gateway's (`body` then has what did arrive).
    */
   readonly code: string
   /** Short label for the failure, e.g. "Not enough balance". */
@@ -25,18 +29,32 @@ export class Rail0ApiError extends Error {
    * Present only on 429 (rate-limited) responses that advertise a window.
    */
   readonly retryAfter?: number
+  /**
+   * The whole JSON error body as received, nothing masked: the gateway puts extras beside
+   * code/title/detail, such as `payout_id` with `payout_in_progress`. Undefined when the
+   * body was not a JSON object. Not enumerable, so that printing or serialising the error
+   * does not spill it.
+   */
+  declare readonly body: Record<string, unknown> | undefined
 
-  constructor(status: number, body: ApiErrorBody, retryAfter?: number) {
-    super(body.detail ?? `HTTP ${status}`)
+  constructor(status: number, body: unknown, retryAfter?: number) {
+    const fields =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : undefined
+    const code = text(fields?.code)
+    const title = text(fields?.title)
+    const detail = text(fields?.detail) ?? (code ? undefined : `HTTP ${status}`)
+    super(detail ?? `HTTP ${status}`)
     this.name = 'Rail0ApiError'
     this.status = status
-    this.code = body.code
+    this.code = code || 'unknown_error'
     // Assigned only when present: exactOptionalPropertyTypes rejects an explicit
     // undefined on an optional field (same reason retryAfter is guarded below).
-    const detail = body.detail
-    if (body.title !== undefined) this.title = body.title
+    if (title !== undefined) this.title = title
     if (detail !== undefined) this.detail = detail
     if (retryAfter !== undefined) this.retryAfter = retryAfter
+    Object.defineProperty(this, 'body', { value: fields, enumerable: false })
   }
 
   /**
@@ -78,6 +96,80 @@ export class PayoutSubmitError extends Error {
     })
     this.name = 'PayoutSubmitError'
     this.payoutId = payoutId
+  }
+}
+
+/**
+ * The gateway, or something in front of it, answered 2xx with a body that is not what the
+ * call returns: HTML, a list where an object belongs, a payment without its `id`. Reading
+ * it as a success would report work that may not have been done, so it is an error, and it
+ * is never retried.
+ *
+ * After a write it does NOT mean that nothing happened: read the resource back before
+ * repeating the call. The body is not in the message, as it may hold secrets.
+ */
+export class UnexpectedResponseError extends Error {
+  readonly status: number
+  readonly method: string
+  /** The request path, without its query. */
+  readonly path: string
+
+  constructor(status: number, method: string, path: string, problem: string) {
+    const route = path.replace(/\?.*$/, '')
+    super(
+      `unexpected answer to ${method} ${route} (HTTP ${status}): ${problem}${
+        method === 'GET'
+          ? ''
+          : '. The operation may have been carried out: read the resource back before repeating it'
+      }`,
+    )
+    this.name = 'UnexpectedResponseError'
+    this.status = status
+    this.method = method
+    this.path = route
+  }
+}
+
+/**
+ * The server answered a write (POST, PUT, PATCH, DELETE) with a redirect, and the write was
+ * not sent on: it was not carried out. Following one can turn the write into a GET, whose
+ * 200 would read as done. Set `baseUrl` to the final address, often `https://` for `http://`.
+ */
+export class RedirectRefusedError extends Error {
+  readonly method: string
+  /** The request path, without its query. */
+  readonly path: string
+
+  constructor(method: string, path: string) {
+    const route = path.replace(/\?.*$/, '')
+    super(
+      `${method} ${route} was answered with a redirect and was not sent on: set baseUrl to the final address`,
+    )
+    this.name = 'RedirectRefusedError'
+    this.method = method
+    this.path = route
+  }
+}
+
+/**
+ * `waitUntilSettled` reached its deadline. It says nothing about the operation, which may
+ * still complete: read the record again before repeating anything.
+ */
+export class WaitTimeoutError<T = unknown> extends Error {
+  /** The id that was waited for, as passed. */
+  readonly id: string
+  /** The last record read, or undefined when no read succeeded. */
+  readonly last: T | undefined
+
+  /** `cause` is the last failed read, when the wait ended on one. */
+  constructor(id: string, last: T | undefined, timeoutMs: number, cause?: unknown) {
+    super(
+      `${id} has not settled after ${timeoutMs / 1000}s. The operation may still complete: read it again before repeating anything`,
+      cause === undefined ? undefined : { cause },
+    )
+    this.name = 'WaitTimeoutError'
+    this.id = id
+    this.last = last
   }
 }
 
@@ -128,6 +220,12 @@ const errorHints: Record<string, string> = {
   // Address-wide, not one token: "sign in again", not "that token is dead".
   sessions_revoked:
     "every session issued before this address's revoke-all cutoff is refused — sign in again",
+  missing_authorization: 'this endpoint needs a session — sign in first',
+  invalid_token: 'the bearer token could not be verified — sign in again',
+  token_expired: 'the session token has expired — sign in again',
+  token_revoked: 'this session was signed out — sign in again',
+  account_required:
+    'the signed-in wallet is not attached to an account, and this endpoint needs one',
   token_store_unavailable:
     'the token denylist could not be written, so the token is still valid until it expires — retry',
   config_hash_mismatch:
@@ -219,7 +317,13 @@ const errorHints: Record<string, string> = {
   invalid_sort: 'that field cannot be sorted on — the detail names the allowed set',
   rate_limited:
     "too many requests, or too many of this payment's transactions still waiting to be confirmed — wait the Retry-After seconds and retry",
+  invalid_payment_windows:
+    'a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day',
+  default_payment_method:
+    "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
   // transaction lifecycle
+  foreign_transaction_hash:
+    'the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast',
   not_redrivable:
     'only a pending transaction that already holds its signed bytes can be re-enqueued — submit a signature instead',
   event_not_found:
@@ -316,6 +420,11 @@ const errorHints: Record<string, string> = {
   payout_limit_reached: 'the wallet has reached its hourly payout limit — wait and try again',
   payout_already_signed:
     'a signed transfer is already stored for this payout and may still be mined — resend it (payouts.resend) instead of preparing or cancelling it',
+  payout_in_progress:
+    'a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed',
+  payout_fee_above_prepared:
+    'the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again',
+  fee_changed: 'the network fee moved while the payout was being prepared — prepare it again',
   payout_not_pending:
     'the payout is no longer pending — it was already submitted, confirmed or failed',
   payout_not_signed: 'there is no signed transfer to resend — submit one first',

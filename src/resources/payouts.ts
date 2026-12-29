@@ -1,7 +1,9 @@
 // GENERATED — DO NOT EDIT. Run `pnpm generate` to regenerate.
 import { PayoutSubmitError } from '../core/error.js'
 import type { HttpClient } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import { path } from '../core/path.js'
+import { type WaitOptions, waitUntilSettled } from '../core/wait.js'
 import { signPayoutTransaction } from '../signing.js'
 import type { PayoutTxExpectation } from '../tx-verify.js'
 import type { ListPayoutEventsParams } from './payout_destinations.js'
@@ -27,7 +29,8 @@ export interface ListPayoutsParams {
   /** Only payouts created at/before this ISO-8601 timestamp (inclusive). */
   created_to?: string
   /**
-   * Cursor paging: the previous page's `meta.next_cursor`. Walks the collection by
+   * Cursor paging: `''` (sent, empty) for the first page, then the previous page's
+   * `meta.next_cursor`. The gateway returns a cursor only when `after` is present. Walks the collection by
    * `-created_at` at a constant cost per page, with no total count; the last page has no
    * `next_cursor`. Not combinable with `page` or another `sort` (422 `invalid_cursor`).
    * Omit it for page-number paging.
@@ -70,8 +73,41 @@ export class PayoutsResource {
     return this.http.getPaginated(`/payouts${buildQuery(params)}`)
   }
 
+  /**
+   * Every payout matching the filters, newest first, as an async iterator: pages are fetched
+   * by cursor as the loop asks for them, 100 at a time unless `per_page` says otherwise.
+   * `after` starts from a cursor you kept. `page` is refused.
+   *
+   * ```ts
+   * for await (const payout of client.payouts.listAll({ status: 'confirmed' })) handle(payout)
+   * ```
+   */
+  listAll(params: Omit<ListPayoutsParams, 'page'> = {}): AsyncGenerator<Payout, void, undefined> {
+    return followCursor((p) => this.list(p), { per_page: 100, ...params }, params.after ?? '')
+  }
+
   get(id: string): Promise<Payout> {
-    return this.http.get(path`/payouts/${id}`)
+    return this.http.get(path`/payouts/${id}`, 'id')
+  }
+
+  /**
+   * Poll the payout until it is `confirmed` or `failed`, and return it as last read.
+   *
+   * It says that nothing is moving any more, NOT that the operation succeeded: read
+   * `status` and `error_code` for that. Reads at once, then every
+   * `interval` ms (3 000); a read that gets no answer, a 429 (its `Retry-After` is
+   * honoured) or a 5xx is made again, any other error is raised. After `timeout` ms
+   * (300 000) it rejects with a `WaitTimeoutError` carrying the last payout read; the
+   * operation may still complete.
+   */
+  waitUntilSettled(id: string, options?: WaitOptions): Promise<Payout> {
+    return waitUntilSettled<Payout>(
+      this.http,
+      id,
+      path`/payouts/${id}`,
+      (p) => p.status === 'confirmed' || p.status === 'failed',
+      options,
+    )
   }
 
   /** The payout's audit trail, newest first. */
@@ -90,7 +126,7 @@ export class PayoutsResource {
    * `payout_already_signed`.
    */
   prepare(params: PreparePayoutRequest): Promise<Payout> {
-    return this.http.post('/payouts/prepare', params)
+    return this.http.post('/payouts/prepare', params, 'id')
   }
 
   /**
@@ -99,12 +135,12 @@ export class PayoutsResource {
    * `signed: true` — `resend` it.
    */
   submit(id: string, params: SubmitTransactionRequest): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/submit`, params)
+    return this.http.post(path`/payouts/${id}/submit`, params, 'id')
   }
 
   /** Re-broadcast the stored signed transfer — same bytes, same nonce, same hash (202). */
   resend(id: string): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/resend`, {})
+    return this.http.post(path`/payouts/${id}/resend`, {}, 'id')
   }
 
   /**
@@ -113,7 +149,7 @@ export class PayoutsResource {
    * still be mined — resend it, or replace its nonce from the wallet.
    */
   cancel(id: string): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/cancel`, {})
+    return this.http.post(path`/payouts/${id}/cancel`, {}, 'id')
   }
 
   /**
@@ -122,7 +158,7 @@ export class PayoutsResource {
    * payout failed `submission_timeout` or `dropped` with a late or replacement hash.
    */
   submitByHash(id: string, params: SubmitByHashRequest): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/submitted`, params)
+    return this.http.post(path`/payouts/${id}/submitted`, params, 'id')
   }
 
   /**

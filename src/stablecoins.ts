@@ -198,7 +198,7 @@ export const stablecoins = {
     chainId: 42220,
     tokens: {
       USDC: {
-        address: '0xcebA9300f2b948710d2De3250b7Ad3e4aFb0e50a',
+        address: '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
         decimals: 6,
         eip3009: true,
         eip2612: false,
@@ -214,6 +214,24 @@ export const stablecoins = {
         decimals: 18,
         eip3009: true,
         eip2612: false,
+      },
+    },
+  },
+  // Gas on Arc is paid in USDC too: the native unit is the same USDC with 18 decimals.
+  arc: {
+    chainId: 5042,
+    tokens: {
+      USDC: {
+        address: '0x3600000000000000000000000000000000000000',
+        decimals: 6,
+        eip3009: true,
+        eip2612: true,
+      },
+      EURC: {
+        address: '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',
+        decimals: 6,
+        eip3009: true,
+        eip2612: true,
       },
     },
   },

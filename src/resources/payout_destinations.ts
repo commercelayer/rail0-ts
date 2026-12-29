@@ -118,11 +118,11 @@ export class PayoutDestinationsResource {
   async create(params: CreatePayoutDestinationRequest): Promise<PayoutDestination> {
     checkLabel(params, true)
     checkMinimum(params, true)
-    return this.http.post('/payout_destinations', params)
+    return this.http.post('/payout_destinations', params, 'id')
   }
 
   get(id: string): Promise<PayoutDestination> {
-    return this.http.get(path`/payout_destinations/${id}`)
+    return this.http.get(path`/payout_destinations/${id}`, 'id')
   }
 
   /**
@@ -137,7 +137,7 @@ export class PayoutDestinationsResource {
   async update(id: string, params: UpdatePayoutDestinationRequest): Promise<PayoutDestination> {
     checkLabel(params, false)
     checkMinimum(params, false)
-    return this.http.patch(path`/payout_destinations/${id}`, params)
+    return this.http.patch(path`/payout_destinations/${id}`, params, 'id')
   }
 
   /**
@@ -148,7 +148,7 @@ export class PayoutDestinationsResource {
    * the destination's own wallet may delete it; an already deleted one is 404.
    */
   delete(id: string): Promise<PayoutDestination> {
-    return this.http.delete<PayoutDestination>(path`/payout_destinations/${id}`)
+    return this.http.delete<PayoutDestination>(path`/payout_destinations/${id}`, 'id')
   }
 
   /**
@@ -159,7 +159,7 @@ export class PayoutDestinationsResource {
    * cannot be read). A deleted destination still reads.
    */
   reserves(id: string): Promise<PayoutReserves> {
-    return this.http.get(path`/payout_destinations/${id}/reserves`)
+    return this.http.get(path`/payout_destinations/${id}/reserves`, 'object')
   }
 
   /**
@@ -168,7 +168,7 @@ export class PayoutDestinationsResource {
    * `payout_destination_proof_missing`) — check the credit at the venue, not here.
    */
   confirm(id: string): Promise<PayoutDestination> {
-    return this.http.post(path`/payout_destinations/${id}/confirm`, {})
+    return this.http.post(path`/payout_destinations/${id}/confirm`, {}, 'id')
   }
 
   /** The destination's audit trail — its own events and its payouts', newest first. */

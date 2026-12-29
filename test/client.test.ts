@@ -20,6 +20,7 @@ const mockPayment: PaymentConfig = {
   refund_expiry: 9999999999,
 }
 
+const UUID = '019e748b-da9a-7c3f-ba32-50572ffd5388'
 const mockPaymentId = '0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab'
 
 describe('Rail0Client', () => {
@@ -33,6 +34,7 @@ describe('Rail0Client', () => {
   describe('payments.get', () => {
     it('returns payment state and config hash', async () => {
       const mockResponse = {
+        id: UUID,
         rail0_id: mockPaymentId,
         status: 'authorized',
         capturable_amount: '1000000',
@@ -67,6 +69,7 @@ describe('Rail0Client', () => {
   describe('payments.authorize', () => {
     it('posts to the correct endpoint and returns tx', async () => {
       const mockTx = {
+        id: UUID,
         rail0_id: mockPaymentId,
         status: 'submitting',
       }
@@ -89,6 +92,7 @@ describe('Rail0Client', () => {
   describe('payments.submitByHash', () => {
     it('posts the tx hash to /:op/submitted', async () => {
       const mockTx = {
+        id: UUID,
         rail0_id: mockPaymentId,
         status: 'submitting',
       }
@@ -114,10 +118,7 @@ describe('Rail0Client', () => {
 
   describe('payments.list', () => {
     it('calls GET /payments and returns paginated data', async () => {
-      const mockList = { data: [], meta: { page: 1, per_page: 20, total: 0 } }
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-        new Response(JSON.stringify(mockList), { status: 200 }),
-      )
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('[]', { status: 200 }))
 
       const result = await client.payments.list()
 
@@ -146,10 +147,9 @@ describe('Rail0Client', () => {
     })
 
     it('serializes every filter param into the query string', async () => {
-      const mockList = { data: [], meta: { page: 2, per_page: 25, total: 0 } }
       const spy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(new Response(JSON.stringify(mockList), { status: 200 }))
+        .mockResolvedValueOnce(new Response('[]', { status: 200 }))
 
       await client.payments.list({
         status: 'authorized',
@@ -210,6 +210,7 @@ describe('Rail0Client', () => {
 
   describe('retry', () => {
     const mockResponse = {
+      id: UUID,
       rail0_id: mockPaymentId,
       status: 'authorized',
       capturable_amount: '1000000',
@@ -447,7 +448,8 @@ describe('Rail0Client', () => {
       const spy = vi
         .spyOn(globalThis, 'fetch')
         .mockImplementation(
-          async () => new Response(JSON.stringify({ rail0_id: mockPaymentId }), { status: 200 }),
+          async () =>
+            new Response(JSON.stringify({ id: UUID, rail0_id: mockPaymentId }), { status: 200 }),
         )
 
       await client.payments.get(mockPaymentId)
@@ -583,6 +585,7 @@ describe('Rail0Client', () => {
       const logger = vi.fn<(entry: LogEntry) => void>()
       client = new Rail0Client({ baseUrl: BASE_URL, logger })
       const mockResponse = {
+        id: UUID,
         paymentId: mockPaymentId,
         state: { exists: true, capturableAmount: '1000000', refundableAmount: '0' },
         configHash: `0x${'ab'.repeat(32)}`,
@@ -607,7 +610,7 @@ describe('Rail0Client', () => {
     it('includes requestBody on POST', async () => {
       const logger = vi.fn<(entry: LogEntry) => void>()
       client = new Rail0Client({ baseUrl: BASE_URL, logger })
-      const mockTx = { rail0_id: mockPaymentId, status: 'submitting' }
+      const mockTx = { id: UUID, rail0_id: mockPaymentId, status: 'submitting' }
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
         new Response(JSON.stringify(mockTx), { status: 202 }),
       )
@@ -662,6 +665,7 @@ describe('Rail0Client', () => {
       const spy = vi.spyOn(console, 'debug').mockImplementation(() => {})
       client = new Rail0Client({ baseUrl: BASE_URL, logger: debugLogger })
       const mockResponse = {
+        id: UUID,
         paymentId: mockPaymentId,
         state: { exists: false, capturableAmount: '0', refundableAmount: '0' },
         configHash: `0x${'00'.repeat(32)}`,

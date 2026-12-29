@@ -1,6 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { toBaseUnits } from './amounts.js'
+import { privateKeyBytes } from './core/private-key.js'
 import type { SigningPayload } from './resources/types.js'
 
 // ================================================================
@@ -29,7 +30,8 @@ export type Rail0Operation =
  * build. `payment` is the record the caller already has (from `create()` or `get()`);
  * `operation` is the prepare it called; `amount` is the human decimal it passed to
  * `capturePrepare` / `refundPrepare`, and is REQUIRED for those two.
- * `payment.rail0_contract` is REQUIRED too: the transaction's `to` is always checked.
+ * The payment's `chain_id`, `rail0_id` and `rail0_contract` are REQUIRED too: a check
+ * with nothing to compare against refuses, it is never skipped.
  */
 export interface TxExpectation {
   payment: {
@@ -42,6 +44,13 @@ export interface TxExpectation {
   operation: Rail0Operation | string
   /** Human decimal, exactly as passed to the prepare call (capture and refund only). */
   amount?: string | undefined
+  /**
+   * The most the network fee may cost, in the chain's native base unit (wei): refused when
+   * `gas_limit × max_fee_per_gas`, the ceiling the signature authorizes, exceeds it. On Arc
+   * the native unit is USDC with 18 decimals: 0.05 USDC = `50000000000000000n`. Omitted =
+   * not checked.
+   */
+  maxFeeWei?: bigint | string | undefined
 }
 
 // RAIL0.sol's `Payment` struct as the ABI encodes it: payer, payee, token, amount
@@ -195,12 +204,14 @@ function checkCalldataCall(data: string, operation: string, wantBaseUnits: strin
  * All eight RAIL0 operations take `bytes32 paymentId` first, so under ABI encoding the
  * id always occupies bytes 4..36 of the calldata. A hostile gateway's most profitable
  * swap is `approve(spender, MAX)` on the token contract, which this rejects: approve's
- * first argument is a left-padded address, so it cannot be a rail0_id. Skipped only
- * when there is no usable rail0_id to compare against.
+ * first argument is a left-padded address, so it cannot be a rail0_id. A payment
+ * without a usable rail0_id is refused: there would be nothing to compare with.
  */
 function checkCalldataPaymentId(data: string, rail0Id: string | null | undefined) {
   const want = stripHex(rail0Id ?? '')
-  if (want.length !== WORD_LEN) return
+  if (!/^[0-9a-f]{64}$/.test(want)) {
+    refuse("cannot check which payment the call acts on without the payment's rail0_id")
+  }
   const raw = stripHex(data)
   if (raw.length < SELECTOR_LEN + WORD_LEN) {
     refuse(`calldata is ${raw.length} hex chars, too short to carry a paymentId`)
@@ -220,6 +231,34 @@ export function stripHex(s: string): string {
   return lower.startsWith('0x') ? lower.slice(2) : lower
 }
 
+/** A non-negative integer as JSON or the caller may carry it, read as the signer reads it. */
+function wholeNumber(value: unknown): bigint | undefined {
+  const s = String(value ?? '')
+  return /^(\d+|0x[0-9a-f]+)$/i.test(s) ? BigInt(s) : undefined
+}
+
+/**
+ * Holds the most the transaction can cost in fees to the caller's limit. The gas price and
+ * limit come from the gateway and nothing else bounds them. Fail-closed: with a limit set,
+ * a fee that cannot be computed is refused.
+ */
+function checkNetworkFee(tx: Record<string, unknown>, maxFeeWei: bigint | string | undefined) {
+  if (maxFeeWei === undefined) return
+  const limit = wholeNumber(maxFeeWei)
+  if (limit === undefined) refuse(`maxFeeWei "${maxFeeWei}" is not a whole number of wei`)
+  const gas = wholeNumber(tx.gas_limit)
+  const price = wholeNumber(tx.max_fee_per_gas)
+  if (gas === undefined || price === undefined) {
+    refuse(
+      `cannot check the network fee against your limit: the transaction's ${gas === undefined ? 'gas_limit' : 'max_fee_per_gas'} is missing or not a whole number`,
+    )
+  }
+  const fee = gas * price
+  if (fee > limit) {
+    refuse(`the network fee could reach ${fee} wei, above your limit of ${limit}`)
+  }
+}
+
 /** A 20-byte hex address, `0x`-prefixed in either case; checksum casing is not enforced. */
 function isAddress(s: string): boolean {
   return /^0x[0-9a-f]{40}$/i.test(s.trim())
@@ -227,11 +266,7 @@ function isAddress(s: string): boolean {
 
 /** The address a private key signs as — the one `from` must name. */
 export function signerAddress(privateKey: `0x${string}` | Uint8Array): string {
-  const keyBytes =
-    privateKey instanceof Uint8Array
-      ? privateKey
-      : Uint8Array.from(stripHex(privateKey).match(/.{2}/g) ?? [], (b) => Number.parseInt(b, 16))
-  const pub = secp256k1.getPublicKey(keyBytes, false) // 0x04 || X || Y
+  const pub = secp256k1.getPublicKey(privateKeyBytes(privateKey), false) // 0x04 || X || Y
   return `0x${bytesToHex(keccak_256(pub.slice(1)).slice(12))}`
 }
 
@@ -252,7 +287,8 @@ export function signerAddress(privateKey: `0x${string}` | Uint8Array): string {
  *     response stitched from two payments;
  *  6. the 4-byte selector is the RAIL0 function for `operation`, and for capture and
  *     refund the amount word equals `amount` scaled by the payment's `decimals`;
- *  7. the paymentId word is the payment's `rail0_id`.
+ *  7. the paymentId word is the payment's `rail0_id`;
+ *  8. the network fee is at most `maxFeeWei`, when given.
  *
  * Every right-hand side is something the caller supplied or derived locally — never
  * the prepare response itself.
@@ -283,7 +319,10 @@ export function verifyUnsignedTransaction(
     )
   }
 
-  if (payment.chain_id && Number(tx.chain_id) !== payment.chain_id) {
+  if (!payment.chain_id) {
+    refuse("cannot check the transaction's chain without the payment's chain_id")
+  }
+  if (Number(tx.chain_id) !== payment.chain_id) {
     refuse(
       `transaction targets chain ${tx.chain_id} but this payment is on chain ${payment.chain_id}`,
     )
@@ -322,6 +361,7 @@ export function verifyUnsignedTransaction(
   // The operation before the payment id, so a swapped operation is named as such.
   checkCalldataCall(data, operation, expectedBaseUnits(expectation))
   checkCalldataPaymentId(data, payment.rail0_id)
+  checkNetworkFee(tx, expectation.maxFeeWei)
   return tx
 }
 
@@ -656,6 +696,8 @@ export interface PayoutTxExpectation {
   decimals?: number | undefined
   /** At most this many base units may move. */
   maxAmount?: string | undefined
+  /** The most the network fee may cost, in native base units; see `TxExpectation.maxFeeWei`. */
+  maxFeeWei?: bigint | string | undefined
 }
 
 /**
@@ -675,7 +717,8 @@ export interface PayoutTxExpectation {
  *     payout's TOKEN contract;
  *  8. the calldata is EXACTLY `transfer(payout.address, payout.amount)`: the selector
  *     `0xa9059cbb`, the recipient word (12 zero bytes + the address), the amount word,
- *     and nothing after them.
+ *     and nothing after them;
+ *  9. the network fee is at most `maxFeeWei`, when given.
  *
  * FAIL-CLOSED throughout: a missing field refuses rather than skips.
  */
@@ -743,6 +786,7 @@ export function verifyPayoutTransaction(
   }
 
   checkTransferCalldata(typeof tx.data === 'string' ? tx.data : '', recipient, BigInt(amount))
+  checkNetworkFee(tx, expectation.maxFeeWei)
   return tx
 }
 
