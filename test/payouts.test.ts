@@ -848,6 +848,19 @@ describe('payout resources', () => {
       expect((err as Error).cause).toBeInstanceOf(UnexpectedResponseError)
     })
 
+    it('prepareAndSubmit refuses a network fee above maxFeeWei, before submitting', async () => {
+      const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(makePayout(), 201))
+      await expect(
+        client.payouts.prepareAndSubmit({ destination_id: DEST_ID, amount: '25.5' }, PRIVATE_KEY, {
+          decimals: 6,
+          maxFeeWei: 1n,
+        }),
+      ).rejects.toThrow(
+        'refusing to sign: the network fee could reach 130000000000000 wei, above your limit of 1',
+      )
+      expect(spy).toHaveBeenCalledTimes(1)
+    })
+
     it('prepareAndSubmit refuses a payout for more than asked, before submitting', async () => {
       const inflated = makePayout({
         amount: '25500000000',

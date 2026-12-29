@@ -677,3 +677,52 @@ describe('signSigningPayload / signPayment / signRefund with an expectation', ()
     )
   })
 })
+
+describe('maxFeeWei', () => {
+  // 200000 gas x 2 gwei
+  const FEE = 400_000_000_000_000n
+  const sign = (maxFeeWei: unknown, overrides: Record<string, unknown> = {}) =>
+    signTransaction(unsigned(overrides), PRIVATE_KEY, {
+      ...expect_('void'),
+      maxFeeWei: maxFeeWei as bigint,
+    })
+
+  it('signs up to the limit, as a bigint or a string', () => {
+    expect(sign(FEE)).toBe(sign(undefined))
+    expect(sign(String(FEE))).toBe(sign(undefined))
+  })
+
+  it('refuses above it, naming both figures', () => {
+    expect(() => sign(FEE - 1n)).toThrow(
+      `refusing to sign: the network fee could reach ${FEE} wei, above your limit of ${FEE - 1n}`,
+    )
+  })
+
+  it('multiplies as integers, past 2^53', () => {
+    const tx = { gas_limit: '3', max_fee_per_gas: '9007199254740993' }
+    expect(() => sign('27021597764222979', tx)).not.toThrow()
+    expect(() => sign('27021597764222978', tx)).toThrow(/could reach 27021597764222979 wei/)
+  })
+
+  it.each([
+    [{ gas_limit: undefined }, 'gas_limit'],
+    [{ gas_limit: null }, 'gas_limit'],
+    [{ gas_limit: '' }, 'gas_limit'],
+    [{ max_fee_per_gas: undefined }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: 'cheap' }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: -1 }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: 1.5 }, 'max_fee_per_gas'],
+  ])('refuses %j: the fee cannot be computed', (overrides, field) => {
+    expect(() => sign(FEE, overrides)).toThrow(
+      new RegExp(`^refusing to sign: cannot check the network fee .* ${field} is missing`),
+    )
+  })
+
+  it.each(['', '0.05', '-1', null])('refuses a limit of %j', (limit) => {
+    expect(() => sign(limit)).toThrow(/^refusing to sign: maxFeeWei/)
+  })
+
+  it('checks nothing when no limit is given', () => {
+    expect(() => sign(undefined, { max_fee_per_gas: 10 ** 15 })).not.toThrow()
+  })
+})

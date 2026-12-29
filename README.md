@@ -119,9 +119,9 @@ All client-side, over `@noble` (no ethers/viem).
 | `signRefund(key, transaction, { payment, amount })` | Payee signs the refund payload from `refundPrepare` phase-1 — `signSigningPayload` on `.signing_payload`. The two-argument form is **deprecated** |
 | `verifySigningPayload(payload, { payment, amount? }, signer?)` | The authorization pre-sign check on its own (for a signer that is not a local key — run it before handing the payload to a browser wallet's `eth_signTypedData_v4`) |
 | `packSignature(sig)` | Turn a `{ v, r, s }` into the `0x` r‖s‖v hex every `signature` field expects |
-| `signTransaction(unsignedJson, key, { payment, operation, amount? })` | Verify, then sign an unsigned EIP-1559 tx from any prepare step → raw hex for submit. The two-argument form signs blindly and is **deprecated** |
-| `verifyUnsignedTransaction(unsignedJson, { payment, operation, amount? }, signer?)` | The pre-sign check on its own (for a signer that is not a local key — a KMS, a hardware wallet) |
-| `signPayoutTransaction(unsignedJson, key, { payout, destination?, amount?, decimals?, maxAmount? })` | Verify, then sign a prepared payout's ERC-20 `transfer` → raw hex for `payouts.submit`. Always verified — there is no blind form (see [Payouts](#clientpayoutdestinations--clientpayouts-merchant-jwt)) |
+| `signTransaction(unsignedJson, key, { payment, operation, amount?, maxFeeWei? })` | Verify, then sign an unsigned EIP-1559 tx from any prepare step → raw hex for submit. The two-argument form signs blindly and is **deprecated** |
+| `verifyUnsignedTransaction(unsignedJson, { payment, operation, amount?, maxFeeWei? }, signer?)` | The pre-sign check on its own (for a signer that is not a local key — a KMS, a hardware wallet) |
+| `signPayoutTransaction(unsignedJson, key, { payout, destination?, amount?, decimals?, maxAmount?, maxFeeWei? })` | Verify, then sign a prepared payout's ERC-20 `transfer` → raw hex for `payouts.submit`. Always verified — there is no blind form (see [Payouts](#clientpayoutdestinations--clientpayouts-merchant-jwt)) |
 | `verifyPayoutTransaction(unsignedJson, { payout, … }, signer?)` | The payout pre-sign check on its own (for a browser wallet, a KMS, a hardware wallet) |
 | `signAuthorize` / `signCharge` | **Deprecated.** They rebuild the digest with the TransferWithAuthorization typehash, but every active deployment (v1.4.0) has the payer sign a ReceiveWithAuthorization, so the gateway answers `422 signer_mismatch`. Use `signPayment` / `signSigningPayload` with an expectation |
 | `signTransferWithAuthorization` / `signReceiveWithAuthorization` | Raw EIP-3009 transfer / receive signers |
@@ -208,6 +208,23 @@ empty or `null` `to` is always refused — even by the deprecated two-argument f
 because the RLP encoding of an empty recipient is a contract-creation transaction. `to` is a consistency check only — the address
 comes from the same gateway — which is why the calldata binding to this payment's id
 and operation is what closes a swapped transaction.
+
+**Capping the network fee.** The gas price and gas limit are the gateway's too. Pass
+`maxFeeWei` (a `bigint` or a decimal string) to `signTransaction`, `signPayoutTransaction`,
+`payouts.signAndSubmit` or `payouts.prepareAndSubmit`, and a transaction whose
+`gas_limit × max_fee_per_gas` exceeds it, or does not carry both, is refused. The unit is
+the chain's **native** base unit: on Arc that is USDC with **18** decimals, not the token's
+6, so 0.05 USDC is `50000000000000000n`. Without it the fee is not checked.
+
+```typescript
+signTransaction(prep.unsigned_transaction!, MERCHANT_KEY, {
+  payment,
+  operation: 'capture',
+  amount: '50.00',
+  maxFeeWei: 50_000_000_000_000_000n, // 0.05 USDC on Arc
+})
+```
+
 ## Amounts
 
 Amounts you **send** (`create`, `capturePrepare`, `refundPrepare`) are human
@@ -768,8 +785,9 @@ while (page.meta.links.next) {
 
 **Cursor paging** (`payments.list` and `payouts.list`). Offset pages count the whole
 collection and skip rows, so deep pages get slower; a cursor names the last row seen and
-costs the same on every page. Pass `after` — `''` for the first page, then the previous
-page's `meta.next_cursor` (read from `x-next-cursor`, or from the `next` link's `after`).
+costs the same on every page. Pass `after` — `''` for the first page (sent empty: without
+the parameter the gateway returns no cursor), then the previous page's `meta.next_cursor`
+(read from `x-next-cursor`, or from the `next` link's `after`).
 The last page has no `next_cursor`. A cursor walks newest first (`-created_at`) and
 carries no total: `page` or another `sort` beside it is a `422 invalid_cursor`, and
 `total` / `total_pages` only count the page itself. Without `after`, paging is by page
