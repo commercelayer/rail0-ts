@@ -1,6 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import type { HttpClient } from '../core/http.js'
+import { privateKeyBytes } from '../core/private-key.js'
 
 // ================================================================
 //  Types
@@ -118,13 +119,6 @@ export function buildSiweMessage(params: SiweMessageParams): string {
 //  Internal helpers
 // ================================================================
 
-function hexToBytes(hex: string): Uint8Array {
-  const h = hex.startsWith('0x') ? hex.slice(2) : hex
-  const out = new Uint8Array(h.length / 2)
-  for (let i = 0; i < h.length; i += 2) out[i >> 1] = Number.parseInt(h.slice(i, i + 2), 16)
-  return out
-}
-
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -134,11 +128,11 @@ function bytesToHex(bytes: Uint8Array): string {
  * (0x-prefixed or raw hex, 32 bytes): keccak-256 of the uncompressed public key,
  * last 20 bytes, then the EIP-55 mixed-case checksum.
  *
- * It does NOT format an existing address — it takes a KEY. Passing an address in
- * yields some other address (or throws), never the input re-cased.
+ * It does NOT format an existing address — it takes a KEY, and throws on anything that is
+ * not one, an address included.
  */
 export function addressFromPrivateKey(privateKeyHex: string): string {
-  const privBytes = hexToBytes(privateKeyHex)
+  const privBytes = privateKeyBytes(privateKeyHex)
   const pubUncompressed = secp256k1.getPublicKey(privBytes, false) // 65 bytes: 0x04 || X || Y
   const pubHash = keccak_256(pubUncompressed.slice(1)) // hash of X || Y
   const addrBytes = pubHash.slice(12) // last 20 bytes
@@ -178,7 +172,7 @@ export function personalSign(privateKeyHex: string, message: string): string {
   combined.set(msgBytes, prefix.length)
   const digest = keccak_256(combined)
 
-  const privBytes = hexToBytes(privateKeyHex)
+  const privBytes = privateKeyBytes(privateKeyHex)
   // format:'recovered' → Uint8Array(65): recovery(1) || r(32) || s(32)
   const sig = secp256k1.sign(digest, privBytes, {
     format: 'recovered',
@@ -387,8 +381,9 @@ export class AuthResource {
     chainId: number,
     statement: string,
   ): Promise<{ message: string; signature: string }> {
-    const { nonce } = await this.getNonce()
+    // Before the nonce: a key that does not decode must not cost a request.
     const address = addressFromPrivateKey(privateKeyHex)
+    const { nonce } = await this.getNonce()
 
     // Strip port from domain — the API's siwe_domain is host-only (e.g. "localhost")
     const siweHost = domain.split(':')[0] as string

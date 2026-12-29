@@ -1,6 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { toBaseUnits } from './amounts.js'
+import { privateKeyBytes } from './core/private-key.js'
 import type { SigningPayload } from './resources/types.js'
 
 // ================================================================
@@ -227,11 +228,7 @@ function isAddress(s: string): boolean {
 
 /** The address a private key signs as — the one `from` must name. */
 export function signerAddress(privateKey: `0x${string}` | Uint8Array): string {
-  const keyBytes =
-    privateKey instanceof Uint8Array
-      ? privateKey
-      : Uint8Array.from(stripHex(privateKey).match(/.{2}/g) ?? [], (b) => Number.parseInt(b, 16))
-  const pub = secp256k1.getPublicKey(keyBytes, false) // 0x04 || X || Y
+  const pub = secp256k1.getPublicKey(privateKeyBytes(privateKey), false) // 0x04 || X || Y
   return `0x${bytesToHex(keccak_256(pub.slice(1)).slice(12))}`
 }
 

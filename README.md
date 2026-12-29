@@ -128,6 +128,10 @@ All client-side, over `@noble` (no ethers/viem).
 | `buildSiweMessage(params)` | Build the EIP-4361 text for a login or a wallet proof-of-ownership |
 | `addressFromPrivateKey(key)` | The EIP-55 checksummed address of a private key (`checksumAddress` is the deprecated old name — it never formatted an address) |
 
+**Private keys.** Every helper that takes one wants exactly 64 hex characters, `0x`
+optional (the signers also take 32 raw bytes). Anything else, a stray newline or a
+mistyped character included, throws without printing the key.
+
 **What the payload signers verify, and why.** An EIP-3009 authorization is a bearer
 instrument the **token** honours on its own, with no RAIL0 involvement, for up to its
 `value` — so a compromised or misconfigured endpoint that answered a refund prepare
@@ -1076,6 +1080,10 @@ src/
     http.ts       HttpClient (fetch, timeout, retry, logging, getPaginated)
     backoff.ts    rate-limit wait (throttleDelayMs)
     path.ts       path-segment encoding for ids
+    paginate.ts   cursor walk behind listAll
+    wait.ts       polling behind waitUntilSettled
+    private-key.ts  the one private-key decoder
+    redact.ts     masks secrets for debugLogger
   resources/
     types.ts      gateway-vocabulary types (Payment, Dispute, Webhook, …)
     payments.ts   PaymentsResource (lifecycle + disputes)
