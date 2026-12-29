@@ -240,7 +240,8 @@ formatAmount('1500000', 6) // → '1.5'   (trailing zeros trimmed)
 ```
 
 `toBaseUnits` throws on fractional digits beyond `decimals` (the gateway would refuse the
-amount anyway) and on a malformed amount.
+amount anyway) and on a malformed amount. Trailing zeros do not count, as on the gateway:
+`'10.50000000'` is 10.5.
 
 A static **stablecoin registry** ships with the SDK — `stablecoins` (per chain: `chainId`
 and each token's `address`, `decimals`, `eip3009`/`eip2612` support), `chainInfo(chain)`,

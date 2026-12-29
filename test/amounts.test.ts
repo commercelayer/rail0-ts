@@ -22,6 +22,12 @@ describe('toBaseUnits', () => {
     expect(toBaseUnits('1.234567', 6)).toBe('1234567')
   })
 
+  it('ignores trailing zeros of the fraction, as the gateway does', () => {
+    expect(toBaseUnits('10.50000000', 6)).toBe('10500000')
+    expect(toBaseUnits('10.000', 0)).toBe('10')
+    expect(() => toBaseUnits('10.5000001', 6)).toThrow(/7 decimal places/)
+  })
+
   it('rejects malformed amounts and bad decimals', () => {
     expect(() => toBaseUnits('', 6)).toThrow()
     expect(() => toBaseUnits('1.2.3', 6)).toThrow()
