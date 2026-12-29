@@ -212,11 +212,11 @@ export interface paths {
         /**
          * Create an onboarding request: a public sign-up, or an operator's invite
          * @description One endpoint and one body for both entrances, discriminated by the Authorization header BEFORE the body is read:
-         *     - **no header**: a public self-service sign-up (origin `signup`, link valid 24 h). Every outcome — a request created, an open one reused, or an email that already has an account (then the mailbox receives "account already exists" instead of a link) — answers the SAME 202 `{status: "check_your_email"}`, so the response reveals nothing about which emails are registered. An address or a name already registered is explicit (409): addresses are public on-chain, and names are shown to payers. They are checked BEFORE the email, so that 409 is the same whatever the email, and the neutral 202 only ever covers an email clash.
+         *     - **no header**: a public self-service sign-up (origin `signup`, link valid 24 h). Every outcome — a request created, an open one reused, or an email that already has an account (then the mailbox receives "account already exists" instead of a link: with the sign-in page, or, when that account has been deactivated, saying so and with no link) — answers the SAME 202 `{status: "check_your_email"}`, so the response reveals nothing about which emails are registered. An address or a name already registered is explicit (409): addresses are public on-chain, and a name already taken has to be said, so that another can be chosen. They are checked BEFORE the email, so that 409 is the same whatever the email, and the neutral 202 only ever covers an email clash.
          *     - **an admin session** (require_admin!): an operator's invite (origin `operator`, link valid 7 days), audited as onboarding.create (onboarding.send when an open invite with the same email and address is reused), with explicit 409s.
          *     - **any other token**: 401 (invalid, expired, revoked; the codes of every authenticated route) or 403 (valid but without the operator grant, or a deactivated wallet) — never a fallback to the public path.
          *
-         *     Before anything is written: validation (400), a delivering email provider (503) and the email domain allowlist (422). An open request of the same origin with the same email and address is REUSED (a new link: link_version + 1, renewed expiry, send_count + 1, and the name just submitted); otherwise a new request is inserted, and the open requests already past their expiry are deleted in the same transaction. Open requests never block each other: clashes with other requests are reported to the operator as `conflicts`. The mail is queued after the commit and sent by the gateway's worker; no response ever contains the link. With the sign-up feature off (the default: on only when `RAIL0_FEATURE_SIGNUP` is `true`) the public path is a 404 unknown_route; invites are not affected. Rate limits: `signup/ip` (5/h per client IP, an IPv6 client by its /64) without a verifiable token, `signup/operator` (60/h per session) with one, plus the shared public per-IP tier.
+         *     Before anything is written: validation (400), a delivering email provider (503) and the email domain allowlist (422). An open request of the same origin with the same email and address is REUSED (a new link: link_version + 1, renewed expiry, send_count + 1). The name decides it differently on the two paths: an operator's repeat with another name corrects the request it finds; a public repeat reuses a request only when the name is the same too, and with another name it is another request with its own link, the first left as it was (a public repeat never renames a request, and never drops the name just submitted). Otherwise a new request is inserted, and the open requests already past their expiry are deleted in the same transaction. Open requests never block each other: clashes with other requests are reported to the operator as `conflicts`. The mail is queued after the commit and sent by the gateway's worker; no response ever contains the link. With the sign-up feature off (the default: on only when `RAIL0_FEATURE_SIGNUP` is `true`) the public path is a 404 unknown_route; invites are not affected. Rate limits: `signup/ip` (5/h per client IP, an IPv6 client by its /64) without a verifiable token, `signup/operator` (60/h per session) with one, plus the shared public per-IP tier.
          */
         post: operations["signup"];
         delete?: never;
@@ -314,9 +314,9 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @description Display name. Unique across accounts. */
+                        /** @description Display name, by the rule on names (Rail0::AccountName, the same a sign-up follows): at most 100 characters, stored in one spelling (Unicode NFC), stripped and with every run of spaces as one space; refused (400 validation_failed) when it holds a character that is not shown: a control character (a tab or a line break included), an invisible one (zero-width spaces and joiners, the soft hyphen) or a text-direction mark or override. The name the account already has is not asked again. Unique across accounts. */
                         name?: string;
-                        /** @description Contact email: ONE bare address `x@y` (no spaces, commas, semicolons, quotes or angle brackets: the mailer's own rule). Stored lowercase; unique across accounts case-insensitively. */
+                        /** @description Contact email: ONE bare address `x@y` (no spaces, commas, semicolons, quotes or angle brackets: the mailer's own rule), at most 254 characters. Stored lowercase; unique across accounts case-insensitively. */
                         email?: string;
                         /** @description Active status (admin only). */
                         active?: boolean;
@@ -1404,7 +1404,7 @@ export interface paths {
         };
         /**
          * This process's chain-config snapshot against the database (admin)
-         * @description What a restart would pick up: per table (blockchains, tokens, contracts) the rows added since the snapshot, removed, and changed with the differing fields as {from, to} — bookkeeping timestamps excluded — plus the snapshot's loaded_at, a stale flag and the pending count. One process (chain config changes only via seeds and a deploy that restarts every process, #374): a worker's snapshot is not visible from here (#374).
+         * @description What a restart would pick up: per table (blockchains, tokens, contracts) the rows added since the snapshot, removed, and changed with the differing fields as {from, to} — bookkeeping timestamps excluded — plus the snapshot's loaded_at, a stale flag and the pending count. One process (chain config changes only via seeds and a deploy that restarts every process, #374): a worker's snapshot is not visible from here (#374). `reload_enabled` says whether POST /admin/catalog/reload is offered here: false in production.
          */
         get: operations["adminCatalogDiff"];
         put?: never;
@@ -1453,8 +1453,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rebuild this process's chain-config cache (admin)
-         * @description Chain config is read once at boot into an in-memory snapshot so hot paths never query the DB for it; after a seed changes a chain, a token or an RPC endpoint, the running process keeps serving what it read at boot. This rebuilds that snapshot. ONE PROCESS: it refreshes the process that serves this request, so a deployment with a web machine and a worker machine has two snapshots and several web machines have several — this is the tool for a single-process environment, not a fleet-wide invalidation, for which a restart is still the only honest instrument. Answers the counts it now holds, because "reloaded" alone cannot distinguish a snapshot that picked up the change from one that rebuilt the same rows.
+         * Rebuild this process's chain-config cache (admin; refused in production)
+         * @description Chain config is read once at boot into an in-memory snapshot so hot paths never query the DB for it; after a seed changes a chain, a token or an RPC endpoint, the running process keeps serving what it read at boot. This rebuilds that snapshot. ONE PROCESS: it refreshes the process that serves this request, so a deployment with a web machine and a worker machine has two snapshots and several web machines have several — this is the tool for a single-process environment, not a fleet-wide invalidation, for which a restart is still the only honest instrument. Answers the counts it now holds, because "reloaded" alone cannot distinguish a snapshot that picked up the change from one that rebuilt the same rows. Refused in production with 403 `catalog_reload_disabled`: a restart is the only refresh there.
          */
         post: operations["reloadCatalog"];
         delete?: never;
@@ -1640,8 +1640,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Webhook deliveries across accounts, by payment or subscription (admin)
-         * @description The delivery log across every account: the merchant's GET /webhooks/:id/event_callbacks is one subscription's; this answers from the payment (payment_id, UUID or rail0 id) or the subscription (webhook_id), with the same status / topic / response_code / since / until filters. Each row carries its webhook (operator view, no secrets) and through it the account; the payload is the JSON that was POSTed. Paginated.
+         * Webhook deliveries across accounts (admin)
+         * @description The delivery log across every account: the merchant's GET /webhooks/:id/event_callbacks is one subscription's; this filters by account (account_id), subscription (webhook_id), payment (payment_id, UUID or rail0 id), payout (payout_id) or event (event_id), and by status / topic / response_code / since / until; response_code also takes a class (5xx) or none. Each row carries its webhook (operator view, no secrets) and through it the account; the payload is the JSON that was POSTed. Paginated.
          */
         get: operations["listAdminEventCallbacks"];
         put?: never;
@@ -1721,7 +1721,7 @@ export interface paths {
         };
         /**
          * Average gas per chain and hour of the day (admin)
-         * @description Average gas the gateway's OWN transactions paid, per chain and per hour of the day (UTC, by confirmation time), computed on request from the gas fields the indexer mirrors onto transactions — no sampling. Failed transactions count (a revert burns gas). Every chain lists all 24 hours; an hour with no transaction has 0 and null averages, and `transactions` beside each average says how much it rests on. Amounts are in each chain's native token and never summed across chains. The window defaults to the last 30 days and is echoed; one wider than 90 days is REFUSED with 422 window_too_wide rather than truncated. Answers are cached for 5 minutes.
+         * @description Average gas the gateway's OWN transactions paid, per chain and per hour of the day (UTC, by confirmation time), computed on request from the gas fields the indexer mirrors onto transactions — no sampling. Only confirmed transactions count: a reverted one burns gas too, but has no confirmation time to file it under. Every chain lists all 24 hours; an hour with no transaction has 0 and null averages, and `transactions` beside each average says how much it rests on. Amounts are in each chain's native token and never summed across chains. The window defaults to the last 30 days and is echoed; one wider than 90 days is REFUSED with 422 window_too_wide rather than truncated. Answers are cached for 5 minutes.
          */
         get: operations["adminGasByHour"];
         put?: never;
@@ -2111,7 +2111,7 @@ export interface paths {
         put?: never;
         /**
          * Prepare a transfer to a payout destination
-         * @description Builds the unsigned ERC-20 transfer (one balance read, one fee/nonce read). `proof` sends PAYOUT_PROOF_AMOUNT, raised to the destination's `min_amount` when that is higher; `payout` sends `amount` — a human decimal, or `all` for the balance minus the reserves kept (decided now, both kept by default: the refund reserve and, on a chain whose gas is paid in this very token, the gas reserve — see GET /payout_destinations/{id}/reserves; `keep_refund_reserve` / `keep_gas_reserve: false` opt out of one for this payout) and, on such a chain (Arc's USDC), minus the gas allowance (gas_limit × max_fee_per_gas, the charge the EVM takes before the transfer runs — a transfer of the whole balance reverts for it; see `payout` on GET …/wallets/{id}/balances). A typed amount is held to the same ceiling. An unverified destination may receive the proof amount at most. A payout below the destination's `min_amount` is refused with `payout_below_minimum` (for `all`: when what is available after the reserves is below it, but nothing available at all is `insufficient_balance`). The payout records what it kept back (`refund_reserve`, `gas_reserve`). One pending row per destination: a re-prepare replaces it while it is unsigned. Once a signed transaction is stored for it (see submit), a re-prepare is refused with 409 `payout_already_signed`: that transaction may still be mined, so it is resent (POST /payouts/{id}/resend), never replaced.
+         * @description Builds the unsigned ERC-20 transfer (one balance read, one fee/nonce read). `proof` sends PAYOUT_PROOF_AMOUNT, raised to the destination's `min_amount` when that is higher; `payout` sends `amount` — a human decimal, or `all` for the balance minus the reserves kept (decided now, both kept by default: the refund reserve and, on a chain whose gas is paid in this very token, the gas reserve — see GET /payout_destinations/{id}/reserves; `keep_refund_reserve` / `keep_gas_reserve: false` opt out of one for this payout) and, on such a chain (Arc's USDC), minus the gas allowance (gas_limit × max_fee_per_gas, the charge the EVM takes before the transfer runs — a transfer of the whole balance reverts for it; see `payout` on GET …/wallets/{id}/balances). A typed amount is held to the same ceiling. Nothing is prepared while a transfer from the wallet in this token is on its way (409 `payout_in_progress`): the balance this amount is sized on has not dropped yet. An unverified destination may receive the proof amount at most. A payout below the destination's `min_amount` is refused with `payout_below_minimum` (for `all`: when what is available after the reserves is below it, but nothing available at all is `insufficient_balance`). The payout records what it kept back (`refund_reserve`, `gas_reserve`). One pending row per destination: a re-prepare replaces it while it is unsigned. Once a signed transaction is stored for it (see submit), a re-prepare is refused with 409 `payout_already_signed`: that transaction may still be mined, so it is resent (POST /payouts/{id}/resend), never replaced.
          */
         post: operations["preparePayout"];
         delete?: never;
@@ -2214,7 +2214,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel an unsigned pending payout
-         * @description No body. A `pending` payout the wallet has not signed becomes `failed` with `error_code` `cancelled` and fires `payouts.failed`; the destination is free for a new prepare. A signed one is refused: its transaction may still be mined. Resend it and let it settle, or replace it from the wallet with any transaction of the same nonce (Recovery then fails it `dropped`).
+         * @description No body. A `pending` payout the wallet has not signed becomes `failed` with `error_code` `cancelled` and fires `payouts.failed`; the destination is free for a new prepare. A signed one is refused: its transaction may still be mined. Resend it and let it settle, or replace it from the wallet with any transaction of the same nonce (Recovery then fails it `dropped`, from 15 minutes after the signature).
          */
         post: operations["cancelPayout"];
         delete?: never;
@@ -2234,7 +2234,7 @@ export interface paths {
         put?: never;
         /**
          * Record a wallet-broadcast transfer by hash
-         * @description For a wallet that signs and sends in one step. A hash a node already has must be THIS transfer: sent by the wallet, to the token, moving this amount to this destination. One no node has seen yet is accepted; Recovery settles it from the receipt and confirms it only if the receipt carries this ERC-20 Transfer (else `failed` with `foreign_transfer`). For a payout whose signed transaction the gateway already stores, only that transaction's hash is accepted. A LATE hash is accepted on a payout that failed `submission_timeout` or `dropped` (a sped-up or replaced transaction, or the wallet's own broadcast surfacing after the TTL): same claim check and the same `payout_hash_in_use` rule; the payout goes back to `submitted` under the reported hash (its stored signature, `sender` and failure fields are cleared) and Recovery settles it from the receipt.
+         * @description For a wallet that signs and sends in one step. A hash a node already has must be THIS transfer: sent by the wallet, to the token, moving this amount to this destination. One no node has seen yet is accepted; Recovery settles it from the receipt and confirms it only if the receipt carries this ERC-20 Transfer (else `failed` with `foreign_transfer`). For a payout whose signed transaction the gateway already stores, only that transaction's hash is accepted. A LATE hash is accepted on a payout that failed `submission_timeout` or `dropped` (a sped-up or replaced transaction, or the wallet's own broadcast surfacing after the TTL): same claim check and the same `payout_hash_in_use` rule; the payout goes back to `submitted` under the reported hash (its stored signature, `sender` and failure fields are cleared) and Recovery settles it from the receipt. A late hash is recorded even when the destination was switched off or deleted since: the transfer was sent before that.
          */
         post: operations["reportPayout"];
         delete?: never;
@@ -2547,6 +2547,22 @@ export interface components {
                     /**
                      * Format: date-time
                      * @description When the oldest stuck row was last touched, or null.
+                     */
+                    oldest_since?: string | null;
+                };
+                /** @description Merchant payouts signed or sent over SUBMITTED_TX_TTL ago that are neither confirmed nor failed. Recovery alone settles a payout, no indexer does, and it keeps one this old only when the chain gave no answer it can act on. An unsigned payout is not counted. */
+                payouts: {
+                    /**
+                     * @description This check's own verdict; the top-level `status` is the worst of them.
+                     * @enum {string}
+                     */
+                    status: "ok" | "degraded" | "error";
+                    /** @description One sentence on what this check's figures MEAN. It ships in the response rather than living in the dashboard, so curl and the UI read the same explanation. */
+                    describes: string;
+                    unsettled?: number;
+                    /**
+                     * Format: date-time
+                     * @description When the oldest of them was sent (or signed, when its broadcast was never accepted), or null.
                      */
                     oldest_since?: string | null;
                 };
@@ -3357,6 +3373,8 @@ export interface components {
             checked_at?: string;
             stale?: boolean;
             pending?: number;
+            /** @description Whether POST /admin/catalog/reload is offered in this environment: false in production. */
+            reload_enabled?: boolean;
             blockchains?: {
                 added?: Record<string, never>[];
                 removed?: Record<string, never>[];
@@ -3542,7 +3560,10 @@ export interface components {
             no_minimum?: boolean;
             /** @description `min_amount` in human decimals (the token's decimals); null when there is no minimum, or when the token left the catalog. */
             min_amount_formatted?: string | null;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description The proof transfer the destination is verified with: the latest one prepared, unless the one already named counts (confirmed, and at least `min_amount`) — a second proof prepared and never sent does not replace one that landed.
+             */
             proof_payout_id?: string | null;
             /** Format: date-time */
             verified_at?: string | null;
@@ -3906,7 +3927,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `token` is missing. */
+            /** @description `token` is missing, or is not valid UTF-8 text. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4081,9 +4102,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description The account's name (stripped). Unique among accounts. */
+                    /** @description The account's name, by the rule on names (Rail0::AccountName, the same on PATCH /accounts/{id}): stored in one spelling (Unicode NFC: a letter and its combining accent as the one composed letter), stripped and with every run of spaces (the no-break space and the other Unicode spaces included) as one space; refused (400) when it holds a character that is not shown: a control character (a tab or a line break included), an invisible one (zero-width spaces and joiners, the soft hyphen) or a text-direction mark or override. Unique among accounts. */
                     name: string;
-                    /** @description Contact email: ONE bare address `x@y` (no spaces, commas, semicolons, quotes or angle brackets: the mailer's own rule); the link is sent here. Stored stripped and lowercase. */
+                    /** @description Contact email: ONE bare address `x@y` (no spaces, commas, semicolons, quotes or angle brackets: the mailer's own rule), at most 254 characters; the link is sent here. Stored stripped and lowercase. */
                     email: string;
                     /** @description The merchant's wallet (stored lowercase). The claim must be signed by it. */
                     address: string;
@@ -4121,7 +4142,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description validation_failed: a field is missing or malformed (name 1–100 characters, email one bare `x@y` address, address 0x + 40 hex). */
+            /** @description validation_failed: a field is missing or malformed (name 1–100 characters, email one bare `x@y` address of at most 254 characters, address 0x + 40 hex). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6904,11 +6925,17 @@ export interface operations {
                 payment_id?: string;
                 /** @description Only this subscription's deliveries. */
                 webhook_id?: string;
+                /** @description Only this account's deliveries. */
+                account_id?: string;
+                /** @description Only deliveries for this payout. */
+                payout_id?: string;
+                /** @description Only the attempts at this event: the `id` its payload carries. */
+                event_id?: string;
                 /** @description Filter by delivery status. */
                 status?: "delivered" | "failed";
                 /** @description Filter by event topic. */
                 topic?: components["schemas"]["WebhookTopic"];
-                /** @description Filter by the subscriber's exact HTTP response code. */
+                /** @description The subscriber's HTTP response code: exact (500), a class (5xx), or none for an attempt that got no answer. */
                 response_code?: string;
                 /** @description Only deliveries at/after this time (ISO-8601). */
                 since?: string;
@@ -8114,7 +8141,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `payout_already_signed`: the destination's pending payout holds a signed transaction; resend it or let it settle. */
+            /** @description `payout_already_signed`: the destination's pending payout holds a signed transaction; resend it or let it settle. `payout_in_progress`: a transfer from this wallet in this token (payout or proof) is `submitted` and not settled yet — the balance may still count the money it moves; the body carries its `payout_id`. Prepare again once it is confirmed or failed. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8440,7 +8467,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `payout_not_pending` (settled, or failed for a reason other than `submission_timeout` / `dropped`), `foreign_transfer_hash`, `payout_destination_disabled`. */
+            /** @description `payout_not_pending` (settled, or failed for a reason other than `submission_timeout` / `dropped`), `foreign_transfer_hash`, `payout_destination_disabled` (a pending payout only: a late hash is not refused for it). */
             422: {
                 headers: {
                     [name: string]: unknown;
