@@ -245,7 +245,9 @@ amount anyway) and on a malformed amount.
 A static **stablecoin registry** ships with the SDK — `stablecoins` (per chain: `chainId`
 and each token's `address`, `decimals`, `eip3009`/`eip2612` support), `chainInfo(chain)`,
 and `eip3009Tokens(chain)` / `eip2612Tokens(chain)`. It is a static table shipped with
-the SDK, not the gateway's catalogue — that is `tokens.list()`.
+the SDK, not the gateway's catalogue — that is `tokens.list()`. The chains: `ethereum`,
+`base`, `arbitrumOne`, `optimism`, `polygon`, `avalanche`, `celo`, `arc` (5042) and the
+testnets `arc-testnet`, `celo-sepolia`, `ethereum-sepolia`.
 
 ## API reference
 

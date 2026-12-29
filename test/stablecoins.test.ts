@@ -1,3 +1,5 @@
+import { keccak_256 } from '@noble/hashes/sha3.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { describe, expect, it } from 'vitest'
 import { chainInfo, eip2612Tokens, eip3009Tokens, stablecoins } from '../src/stablecoins.js'
 
@@ -36,10 +38,11 @@ describe('eip2612Tokens', () => {
 })
 
 describe('the registry', () => {
-  it('covers the 7 mainnets and the 3 testnets', () => {
+  it('covers the 8 mainnets and the 3 testnets', () => {
     expect(Object.keys(stablecoins).sort()).toEqual(
       [
         'arbitrumOne',
+        'arc',
         'arc-testnet',
         'avalanche',
         'base',
@@ -57,7 +60,14 @@ describe('the registry', () => {
   // TypeScript: a caller looking one up to sign against gets a plausible answer
   // either way. rail0-go filed Celo Sepolia under Alfajores' chain id (44787) with a
   // USDC address that has no code on that chain, and nothing caught it.
-  const testnets = {
+  const pinned = {
+    arc: {
+      chainId: 5042,
+      tokens: {
+        USDC: '0x3600000000000000000000000000000000000000',
+        EURC: '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',
+      },
+    },
     'arc-testnet': {
       chainId: 5042002,
       tokens: {
@@ -81,7 +91,7 @@ describe('the registry', () => {
     },
   } as const
 
-  for (const [chain, expected] of Object.entries(testnets)) {
+  for (const [chain, expected] of Object.entries(pinned)) {
     it(`pins ${chain}`, () => {
       const info = chainInfo(chain)
       expect(info).toBeDefined()
@@ -97,6 +107,24 @@ describe('the registry', () => {
       }
     })
   }
+
+  // The address listed before had no contract behind it: right prefix, wrong tail.
+  it('pins the Celo mainnet USDC', () => {
+    expect(stablecoins.celo.tokens.USDC.address).toBe('0xcebA9300f2b948710d2653dD7B07f33A8B32118C')
+  })
+
+  it('writes every address with its EIP-55 checksum', () => {
+    for (const [chain, { tokens }] of Object.entries(stablecoins)) {
+      for (const [symbol, { address }] of Object.entries(tokens)) {
+        const lower = address.slice(2).toLowerCase()
+        const hash = bytesToHex(keccak_256(new TextEncoder().encode(lower)))
+        const want = [...lower]
+          .map((c, i) => (Number.parseInt(hash[i] as string, 16) >= 8 ? c.toUpperCase() : c))
+          .join('')
+        expect(address, `${chain} ${symbol}`).toBe(`0x${want}`)
+      }
+    }
+  })
 
   // PYUSD is the first non-Circle token served: it is what proves the registry is
   // not implicitly a USDC list.
