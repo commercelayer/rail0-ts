@@ -219,14 +219,15 @@ and operation is what closes a swapped transaction.
 `payouts.signAndSubmit` or `payouts.prepareAndSubmit`, and a transaction whose
 `gas_limit × max_fee_per_gas` exceeds it, or does not carry both, is refused. The unit is
 the chain's **native** base unit: on Arc that is USDC with **18** decimals, not the token's
-6, so 0.05 USDC is `50000000000000000n`. Without it the fee is not checked.
+6, so 0.20 USDC is `200000000000000000n`. Without it the fee is not checked. Gas prices move, so leave a
+margin: on Arc Testnet this ceiling has been seen above 0.08 USDC.
 
 ```typescript
 signTransaction(prep.unsigned_transaction!, MERCHANT_KEY, {
   payment,
   operation: 'capture',
   amount: '50.00',
-  maxFeeWei: 50_000_000_000_000_000n, // 0.05 USDC on Arc
+  maxFeeWei: 200_000_000_000_000_000n, // 0.20 USDC on Arc
 })
 ```
 
