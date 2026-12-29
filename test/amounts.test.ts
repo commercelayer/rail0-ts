@@ -83,6 +83,26 @@ describe('describeError', () => {
     expect(describeError('wallet_add_unavailable')).toContain('not available yet')
   })
 
+  it('describes the payout, session and settings codes of gateway v1.3.0', () => {
+    expect(describeError('payout_in_progress')).toBe(
+      'a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed',
+    )
+    for (const code of [
+      'payout_fee_above_prepared',
+      'fee_changed',
+      'token_expired',
+      'token_revoked',
+      'invalid_token',
+      'missing_authorization',
+      'account_required',
+      'foreign_transaction_hash',
+      'invalid_payment_windows',
+      'default_payment_method',
+    ]) {
+      expect(describeError(code), code).toBeTruthy()
+    }
+  })
+
   it('describes the public onboarding codes of POST /signup and POST /claim', () => {
     for (const code of [
       'onboarding_unavailable',

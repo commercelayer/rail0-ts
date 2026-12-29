@@ -128,6 +128,12 @@ const errorHints: Record<string, string> = {
   // Address-wide, not one token: "sign in again", not "that token is dead".
   sessions_revoked:
     "every session issued before this address's revoke-all cutoff is refused — sign in again",
+  missing_authorization: 'this endpoint needs a session — sign in first',
+  invalid_token: 'the bearer token could not be verified — sign in again',
+  token_expired: 'the session token has expired — sign in again',
+  token_revoked: 'this session was signed out — sign in again',
+  account_required:
+    'the signed-in wallet is not attached to an account, and this endpoint needs one',
   token_store_unavailable:
     'the token denylist could not be written, so the token is still valid until it expires — retry',
   config_hash_mismatch:
@@ -219,7 +225,13 @@ const errorHints: Record<string, string> = {
   invalid_sort: 'that field cannot be sorted on — the detail names the allowed set',
   rate_limited:
     "too many requests, or too many of this payment's transactions still waiting to be confirmed — wait the Retry-After seconds and retry",
+  invalid_payment_windows:
+    'a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day',
+  default_payment_method:
+    "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
   // transaction lifecycle
+  foreign_transaction_hash:
+    'the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast',
   not_redrivable:
     'only a pending transaction that already holds its signed bytes can be re-enqueued — submit a signature instead',
   event_not_found:
@@ -316,6 +328,11 @@ const errorHints: Record<string, string> = {
   payout_limit_reached: 'the wallet has reached its hourly payout limit — wait and try again',
   payout_already_signed:
     'a signed transfer is already stored for this payout and may still be mined — resend it (payouts.resend) instead of preparing or cancelling it',
+  payout_in_progress:
+    'a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed',
+  payout_fee_above_prepared:
+    'the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again',
+  fee_changed: 'the network fee moved while the payout was being prepared — prepare it again',
   payout_not_pending:
     'the payout is no longer pending — it was already submitted, confirmed or failed',
   payout_not_signed: 'there is no signed transfer to resend — submit one first',
