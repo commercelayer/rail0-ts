@@ -6,7 +6,7 @@ RAIL0 brings the authorize → capture → refund lifecycle of card networks to 
 
 ## Requirements
 
-- Node.js ≥ 22
+- Node.js ≥ 22, from ES modules or CommonJS (`require`)
 - TypeScript ≥ 6 (for TypeScript projects)
 
 ## Installation
@@ -332,6 +332,11 @@ capture, where the broadcast may already be in flight — those are never retrie
 **A success whose body is lost is an error.** When the connection is cut, or stalls past
 `timeout`, after the gateway has answered, the call rejects instead of returning an empty
 value; so does a success that arrives empty (a `204` aside).
+
+**A timeout and a cancellation are told apart by `name`.** Past `timeout` the call rejects
+with a `DOMException` named `TimeoutError`; one cancelled through `signal` rejects with that
+signal's reason, an `AbortError` unless you gave another. After a write, neither says that
+nothing happened: read the resource back before repeating it.
 
 **So is a success with the wrong body.** HTML from a proxy, a list that is not an array, a
 payment without its `id`: the call rejects with an `UnexpectedResponseError` (see

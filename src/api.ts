@@ -1342,12 +1342,12 @@ export interface paths {
         put?: never;
         /**
          * Grant the operator role to an account (admin)
-         * @description Admin only. Inserts the account's administrators row — the operator grant — recording the granting admin as granted_by, an optional free-text audit note, and an optional expiry: a time-boxed grant past its expires_at no longer opens the surface (checked per request) and no longer counts for the last-admin guard, but the row lingers as audit history. One grant per account: a duplicate answers 409 (the unique index is the authority, no pre-check race). A past expires_at answers 422 expiry_in_the_past. The grant is deliberately not a field on the account: standard responses carry no trace of the operator axis.
+         * @description Admin only. Inserts the account's administrators row — the operator grant — recording the granting admin as granted_by, an optional free-text audit note, and an optional expiry: a time-boxed grant past its expires_at no longer opens the surface (checked per request) and no longer counts for the last-admin guard, but the row lingers as audit history. One grant per account: a duplicate answers 409 (the unique index is the authority, no pre-check race). A past expires_at answers 422 expiry_in_the_past. The grant is deliberately not a field on the account: standard responses carry no trace of the operator axis. Asks a fresh proof on top of write mode: message and signature, a SIWE message signed by the session's own wallet whose statement names the account (a nonce from POST /auth/nonces, as for a sign-in). Write mode is switched on without a signature, so the session alone must not be enough to name an operator. A statement for another purpose or another account answers 422 siwe_purpose_mismatch, a proof by another wallet 422 signer_mismatch, a missing one 400 validation_failed. The 404 and expiry_in_the_past refusals come first and leave the nonce unspent.
          */
         post: operations["grantAdministrator"];
         /**
          * Revoke the operator role (admin; refused for the last active admin)
-         * @description Admin only. Deletes the account's administrators row. Read from the row per request everywhere, so the revocation bites on the target's very next request — no token tail. An admin cannot revoke their own grant (422 self_revoke). Last-admin guard: revoking the grant that would leave zero operative admins (grants on active accounts) is refused with 422 last_admin.
+         * @description Admin only. Deletes the account's administrators row. Read from the row per request everywhere, so the revocation bites on the target's very next request — no token tail. An admin cannot revoke their own grant (422 self_revoke). Last-admin guard: revoking the grant that would leave zero operative admins (grants on active accounts) is refused with 422 last_admin. Asks the same kind of fresh proof as the grant, in the request body, with the revoke statement: 422 siwe_purpose_mismatch, 422 signer_mismatch or 400 validation_failed as there. The 404 and self_revoke refusals come first and leave the nonce unspent; last_admin is decided under the lock, after the proof.
          */
         delete: operations["revokeAdministrator"];
         options?: never;
@@ -2637,7 +2637,10 @@ export interface components {
             account_id?: string | null;
             /** @description The account's human-readable name, or null for an account-less session. */
             name?: string | null;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the token stops being accepted (its `exp`): 24 hours after sign-in, 8 hours for an account that holds the operator grant.
+             */
             expires_at?: string;
         };
         /** @description The RAIL0 deployment a NEW payment on this chain is opened against — what escrows the payer's funds, and which version of it. Nothing here is a disclosure: the address is on-chain, every payment response already carries it as `rail0_contract`, and the explorer shows its verified source. It is published so a client does not carry its own address-per-chain table and go quietly stale on the next rollout. Null only for a chain with no deployment, which cannot appear in this listing anyway. The operator's bookkeeping (start_block, active/archived) stays on /admin/contracts: it describes how this gateway and its indexer are run, not what a payer is signing into. */
@@ -3328,7 +3331,7 @@ export interface components {
             siwe?: {
                 [key: string]: components["schemas"]["ConfigSetting"];
             };
-            /** @description environment (RAIL0_ENVIRONMENT, default RACK_ENV: the scope every issued token is bound to), jwt_ttl and jwt_audience: the session token's lifetime (a constant) and audience (`rail0-gateway:<environment>`). */
+            /** @description environment (RAIL0_ENVIRONMENT, default RACK_ENV: the scope every issued token is bound to), jwt_ttl and jwt_audience: the session token's lifetime (a constant) and audience (`rail0-gateway:<environment>`); admin_session_ttl: the shorter lifetime of an operator's session token (a constant). */
             session?: {
                 [key: string]: components["schemas"]["ConfigSetting"];
             };
@@ -6375,9 +6378,13 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": {
+                    /** @description EIP-4361 SIWE message signed by the wallet the session signed in with. Its statement must be exactly "Grant the RAIL0 operator role to account <account_id>". */
+                    message: string;
+                    /** @description Signature over the SIWE message (0x…). */
+                    signature: string;
                     /** @description Why the grant exists — free-text audit context. */
                     note?: string;
                     /**
@@ -6410,7 +6417,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description expiry_in_the_past: expires_at is not in the future. */
+            /** @description expiry_in_the_past: expires_at is not in the future. siwe_purpose_mismatch: the proof's statement is not the grant statement for this account. signer_mismatch: the proof is not signed by the session's wallet. Or another refusal of the proof (nonce, domain, chain, age). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6423,7 +6430,12 @@ export interface operations {
     };
     revokeAdministrator: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description EIP-4361 SIWE message signed by the session's wallet. Its statement must be exactly "Revoke the RAIL0 operator role of account <account_id>". */
+                message: string;
+                /** @description Signature over the SIWE message (0x…). */
+                signature: string;
+            };
             header?: never;
             path: {
                 /** @description The account being granted/revoked. */
@@ -6431,7 +6443,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description EIP-4361 SIWE message signed by the wallet the session signed in with. Its statement must be exactly "Revoke the RAIL0 operator role of account <account_id>". */
+                    message: string;
+                    /** @description Signature over the SIWE message (0x…). */
+                    signature: string;
+                };
+            };
+        };
         responses: {
             /** @description Revoked. */
             204: {

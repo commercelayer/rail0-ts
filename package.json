@@ -45,8 +45,9 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
-    "dev": "tsup src/index.ts --format esm,cjs --dts --watch",
+    "build": "tsup --format esm --clean && tsup --format cjs",
+    "check:cjs": "node --no-experimental-require-module -e \"require('./dist/index.cjs')\"",
+    "dev": "tsup --format esm,cjs --watch",
     "typecheck": "tsc --noEmit && tsc -p examples/tsconfig.json && tsc -p test/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -54,8 +55,8 @@
     "lint": "biome check src gen examples test",
     "lint:fix": "biome check --write src gen examples test",
     "format": "biome format --write src gen examples test",
-    "release": "pnpm update && pnpm format && pnpm lint:fix && pnpm typecheck && pnpm test && pnpm build",
-    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "release": "pnpm update && pnpm format && pnpm lint:fix && pnpm typecheck && pnpm test && pnpm build && pnpm check:cjs",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:cjs",
     "release:prepare": "bin/release-prepare"
   },
   "devDependencies": {

@@ -851,7 +851,15 @@ export interface AssetBalance {
   decimals?: number
   raw?: string
   amount?: string
+  /** What a payout in this token keeps back for gas: on every ERC-20 line, null on the native balance. */
+  payout?: BalancePayout | null
 }
+/**
+ * The gas side of a payout in one token: whether the chain's gas IS this token
+ * (\`native_gas\`, as Arc's USDC) and the allowance then kept back, in base units. The
+ * allowance is null when the fee could not be read.
+ */
+export type BalancePayout = components['schemas']['BalancePayout']
 export interface BalanceError {
   code?: 'rpc_unavailable' | 'rpc_error' | 'timeout' | 'error'
   message?: string
@@ -897,7 +905,12 @@ export interface WebhookWithSecret extends Webhook {
 export interface EventCallback {
   id?: string
   webhook_id?: string
-  payment_id?: string
+  /** The event this attempt delivered: the id in the payload and in GET /events. Null on old deliveries. */
+  event_id?: string | null
+  /** What the delivery is about: exactly one of \`payment_id\`, \`payout_id\` and \`payout_destination_id\` is set. */
+  payment_id?: string | null
+  payout_id?: string | null
+  payout_destination_id?: string | null
   topic?: string
   callback_url?: string
   response_code?: string | null

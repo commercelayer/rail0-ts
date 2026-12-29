@@ -88,6 +88,7 @@ export type {
   ApiErrorBody,
   AssetBalance,
   BalanceError,
+  BalancePayout,
   Blockchain,
   BlockchainSettlement,
   Bytes32,

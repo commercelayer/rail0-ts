@@ -59,6 +59,10 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # The noble packages are ES modules only: the CommonJS file must not require() them.
+      - name: Load the CommonJS build without require(esm)
+        run: pnpm check:cjs
+
       # Packs the package and checks that every resolver (node10, node16 from CJS and
       # from ESM, bundler) finds types matching the JS it loads. The `exports` map once
       # served ESM `index.d.ts` to `require` consumers ("masquerading as ESM"), so CJS
