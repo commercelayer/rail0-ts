@@ -47,7 +47,7 @@ export interface TxExpectation {
   /**
    * The most the network fee may cost, in the chain's native base unit (wei): refused when
    * `gas_limit × max_fee_per_gas`, the ceiling the signature authorizes, exceeds it. On Arc
-   * the native unit is USDC with 18 decimals: 0.05 USDC = `50000000000000000n`. Omitted =
+   * the native unit is USDC with 18 decimals: 0.20 USDC = `200000000000000000n`. Omitted =
    * not checked.
    */
   maxFeeWei?: bigint | string | undefined
