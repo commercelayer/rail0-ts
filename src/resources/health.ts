@@ -9,6 +9,6 @@ export class HealthResource {
 
   /** Report gateway liveness/readiness (DB, chain/contract counts). */
   get(): Promise<Health> {
-    return this.http.get('/health')
+    return this.http.get('/health', 'object')
   }
 }

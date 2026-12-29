@@ -1187,7 +1187,7 @@ function buildQuery(params?: object): string {
 `
 
 const PAYMENTS = `${FILE_HEADER}
-import type { HttpClient } from '../core/http.js'
+import type { HttpClient, RequestOptions } from '../core/http.js'
 import { path } from '../core/path.js'
 import type {
   Bytes32,
@@ -1311,8 +1311,13 @@ export interface IdempotentRequest {
   idempotencyKey?: string
 }
 
-function idempotencyHeader(opts?: IdempotentRequest): Record<string, string> | undefined {
-  return opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined
+function idempotency(opts?: IdempotentRequest): RequestOptions | undefined {
+  return opts?.idempotencyKey ? { headers: { 'Idempotency-Key': opts.idempotencyKey } } : undefined
+}
+
+// Refund phase 1 answers the signing payload alone: there is no transaction yet, so no id.
+function prepareAnswer(operation: TransactionOperation, body?: PrepareRequest): 'id' | 'object' {
+  return operation === 'refund' && body?.signature === undefined ? 'object' : 'id'
 }
 
 export class PaymentsResource {
@@ -1325,7 +1330,7 @@ export class PaymentsResource {
    * the same key returns the existing payment (HTTP 200) instead of creating a new one.
    */
   create(params: CreatePaymentRequest, idempotencyKey?: string): Promise<PaymentDetail> {
-    return this.http.post('/payments', params, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined)
+    return this.http.post('/payments', params, 'id', idempotency(idempotencyKey ? { idempotencyKey } : undefined))
   }
 
   /** List payments for the authenticated wallet (payer or payee). Requires a JWT. */
@@ -1335,7 +1340,7 @@ export class PaymentsResource {
 
   /** Fetch a payment's current state (DB status + live on-chain balances + transactions). */
   get(id: Bytes32): Promise<PaymentDetail> {
-    return this.http.get(path\`/payments/\${id}\`)
+    return this.http.get(path\`/payments/\${id}\`, 'id')
   }
 
   /**
@@ -1350,7 +1355,7 @@ export class PaymentsResource {
    * clears it; over 255 characters is a 422.
    */
   update(id: string, body: UpdatePaymentRequest): Promise<PaymentDetail> {
-    return this.http.patch(path\`/payments/\${id}\`, body)
+    return this.http.patch(path\`/payments/\${id}\`, body, 'id')
   }
 
   /** List a payment's on-chain transactions. */
@@ -1368,7 +1373,7 @@ export class PaymentsResource {
    * malformed or foreign transaction id all answer 404 alike.
    */
   getTransaction(id: Bytes32, transactionId: string): Promise<Transaction> {
-    return this.http.get(path\`/payments/\${id}/transactions/\${transactionId}\`)
+    return this.http.get(path\`/payments/\${id}/transactions/\${transactionId}\`, 'id')
   }
 
   /**
@@ -1388,12 +1393,12 @@ export class PaymentsResource {
    * which the gateway records in its audit log as \`transaction.redrive\`.
    */
   redrive(id: Bytes32, transactionId: string): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/transactions/\${transactionId}/redrive\`, {})
+    return this.http.post(path\`/payments/\${id}/transactions/\${transactionId}/redrive\`, {}, 'id')
   }
 
   /** Store the payer's EIP-3009 signature (moves the payment to \`signed\`). */
   sign(id: Bytes32, params: PayerSignatureRequest): Promise<PaymentDetail> {
-    return this.http.put(path\`/payments/\${id}/sign\`, params)
+    return this.http.put(path\`/payments/\${id}/sign\`, params, 'id')
   }
 
   /** List the payment's dispute open/close history (paginated). */
@@ -1420,12 +1425,17 @@ export class PaymentsResource {
     body?: PrepareRequest,
     opts?: IdempotentRequest,
   ): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/\${operation}/prepare\`, body, idempotencyHeader(opts))
+    return this.http.post(
+      path\`/payments/\${id}/\${operation}/prepare\`,
+      body,
+      prepareAnswer(operation, body),
+      idempotency(opts),
+    )
   }
 
   /** Broadcast a signed transaction for an operation (HTTP 202, async). */
   submit(id: Bytes32, operation: TransactionOperation, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/\${operation}\`, params)
+    return this.http.post(path\`/payments/\${id}/\${operation}\`, params, 'id')
   }
 
   /** Record an already-broadcast transaction by hash (MetaMask signs+broadcasts in one step).
@@ -1433,7 +1443,7 @@ export class PaymentsResource {
    *  (payer or payee). The payer operations dispute/close-dispute have their own payer-only
    *  report-by-hash methods below (disputeSubmitByHash / closeDisputeSubmitByHash). */
   submitByHash(id: Bytes32, operation: TransactionOperation, params: SubmitByHashRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/\${operation}/submitted\`, params)
+    return this.http.post(path\`/payments/\${id}/\${operation}/submitted\`, params, 'id')
   }
 
   // ── Operation-specific pairs (payee unless noted) ──────────────────
@@ -1441,32 +1451,32 @@ export class PaymentsResource {
   // forwards it the same way (Idempotency-Key header) — see the note on \`prepare\` for
   // why a retry without a key can open a second transaction.
   authorizePrepare(id: Bytes32, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/authorize/prepare\`, undefined, idempotencyHeader(opts))
+    return this.http.post(path\`/payments/\${id}/authorize/prepare\`, undefined, 'id', idempotency(opts))
   }
   authorize(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/authorize\`, params)
+    return this.http.post(path\`/payments/\${id}/authorize\`, params, 'id')
   }
 
   chargePrepare(id: Bytes32, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/charge/prepare\`, undefined, idempotencyHeader(opts))
+    return this.http.post(path\`/payments/\${id}/charge/prepare\`, undefined, 'id', idempotency(opts))
   }
   charge(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/charge\`, params)
+    return this.http.post(path\`/payments/\${id}/charge\`, params, 'id')
   }
 
   /** \`amount\` is a human decimal (e.g. "10.50") — the gateway converts to token base units. */
   capturePrepare(id: Bytes32, amount: string, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/capture/prepare\`, { amount }, idempotencyHeader(opts))
+    return this.http.post(path\`/payments/\${id}/capture/prepare\`, { amount }, 'id', idempotency(opts))
   }
   capture(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/capture\`, params)
+    return this.http.post(path\`/payments/\${id}/capture\`, params, 'id')
   }
 
   voidPrepare(id: Bytes32, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/void/prepare\`, undefined, idempotencyHeader(opts))
+    return this.http.post(path\`/payments/\${id}/void/prepare\`, undefined, 'id', idempotency(opts))
   }
   void(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/void\`, params)
+    return this.http.post(path\`/payments/\${id}/void\`, params, 'id')
   }
 
   /**
@@ -1478,11 +1488,12 @@ export class PaymentsResource {
     return this.http.post(
       path\`/payments/\${id}/release/prepare\`,
       from ? { from } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   release(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/release\`, params)
+    return this.http.post(path\`/payments/\${id}/release\`, params, 'id')
   }
 
   /**
@@ -1494,10 +1505,15 @@ export class PaymentsResource {
    * \`refund_reason\` / \`refund_reason_description\` / \`refund_note\`.
    */
   refundPrepare(id: Bytes32, body: PrepareRequest, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/refund/prepare\`, body, idempotencyHeader(opts))
+    return this.http.post(
+      path\`/payments/\${id}/refund/prepare\`,
+      body,
+      prepareAnswer('refund', body),
+      idempotency(opts),
+    )
   }
   refund(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/refund\`, params)
+    return this.http.post(path\`/payments/\${id}/refund\`, params, 'id')
   }
 
   /**
@@ -1515,11 +1531,12 @@ export class PaymentsResource {
     return this.http.post(
       path\`/payments/\${id}/dispute/prepare\`,
       reason ? { reason } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   dispute(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/dispute\`, params)
+    return this.http.post(path\`/payments/\${id}/dispute\`, params, 'id')
   }
 
   /**
@@ -1537,23 +1554,24 @@ export class PaymentsResource {
     return this.http.post(
       path\`/payments/\${id}/dispute/close/prepare\`,
       reason ? { reason } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   closeDispute(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/dispute/close\`, params)
+    return this.http.post(path\`/payments/\${id}/dispute/close\`, params, 'id')
   }
 
   /** Report an already-broadcast dispute tx by hash (MetaMask buyer flow). Payer-only:
    *  the payer authenticates account-less via SIWE, since the bare hash carries no
    *  signature. The payer's counterpart to submitByHash. */
   disputeSubmitByHash(id: Bytes32, params: SubmitByHashRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/dispute/submitted\`, params)
+    return this.http.post(path\`/payments/\${id}/dispute/submitted\`, params, 'id')
   }
 
   /** Report an already-broadcast close-dispute tx by hash (MetaMask buyer flow). Payer-only. */
   closeDisputeSubmitByHash(id: Bytes32, params: SubmitByHashRequest): Promise<Transaction> {
-    return this.http.post(path\`/payments/\${id}/dispute/close/submitted\`, params)
+    return this.http.post(path\`/payments/\${id}/dispute/close/submitted\`, params, 'id')
   }
 }
 ${BUILD_QUERY}`
@@ -1580,7 +1598,7 @@ export class AccountsResource {
 
   /** The account's profile: id, name, email, priority_tip, payment windows, email notifications, timestamps. */
   get(account_id: string): Promise<Account> {
-    return this.http.get(path\`/accounts/\${account_id}\`)
+    return this.http.get(path\`/accounts/\${account_id}\`, 'id')
   }
 
   /**
@@ -1596,7 +1614,7 @@ export class AccountsResource {
    * The account's \`active\` flag is operator-only and not exposed here.
    */
   update(account_id: string, params: UpdateAccountRequest): Promise<Account> {
-    return this.http.patch(path\`/accounts/\${account_id}\`, params)
+    return this.http.patch(path\`/accounts/\${account_id}\`, params, 'id')
   }
 }
 `
@@ -1656,7 +1674,7 @@ export class WalletsResource {
 
   /** Fetch a single wallet by UUID or 0x address. */
   get(account_id: string, id_or_address: string): Promise<Wallet> {
-    return this.http.get(path\`/accounts/\${account_id}/wallets/\${id_or_address}\`)
+    return this.http.get(path\`/accounts/\${account_id}/wallets/\${id_or_address}\`, 'id')
   }
 
   /**
@@ -1670,7 +1688,7 @@ export class WalletsResource {
    * \`wallet_add_unavailable\` until the merchant wallet-management section lands.
    */
   create(account_id: string, params: CreateWalletRequest): Promise<Wallet> {
-    return this.http.post(path\`/accounts/\${account_id}/wallets\`, params)
+    return this.http.post(path\`/accounts/\${account_id}/wallets\`, params, 'id')
   }
 
   /**
@@ -1687,7 +1705,7 @@ export class WalletsResource {
    * lifts it.
    */
   update(account_id: string, id: string, params: UpdateWalletRequest): Promise<Wallet> {
-    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}\`, params)
+    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}\`, params, 'id')
   }
 
   /**
@@ -1696,12 +1714,12 @@ export class WalletsResource {
    * another wallet than the session's own with 403 \`not_your_wallet\`.
    */
   delete(account_id: string, id: string): Promise<void> {
-    return this.http.delete(path\`/accounts/\${account_id}/wallets/\${id}\`)
+    return this.http.delete(path\`/accounts/\${account_id}/wallets/\${id}\`, 'nothing')
   }
 
   /** Read a wallet's live on-chain balances (native + tokens). */
   balances(account_id: string, id: string, params?: WalletBalancesParams): Promise<WalletBalances> {
-    return this.http.get(path\`/accounts/\${account_id}/wallets/\${id}/balances\` + buildQuery(params))
+    return this.http.get(path\`/accounts/\${account_id}/wallets/\${id}/balances\` + buildQuery(params), 'object')
   }
 
   // ── Accepted tokens ────────────────────────────────────────────────
@@ -1715,6 +1733,8 @@ export class WalletsResource {
   // WalletTokenHolding.token), NOT an id of the holding row — the gateway looks
   // the holding up by (wallet, token). A non-UUID is a clean 404.
   //
+  // A holding has no \`id\` of its own, so these calls only require an object back.
+  //
   // Owner only, and only on the wallet the session signed in with: another wallet of
   // the same account is refused 403 \`not_your_wallet\`.
 
@@ -1725,7 +1745,7 @@ export class WalletsResource {
    * or updates one; both return the holding, so the SDK does not distinguish them.
    */
   addToken(account_id: string, id: string, params: AddWalletTokenRequest): Promise<WalletTokenHolding> {
-    return this.http.post(path\`/accounts/\${account_id}/wallets/\${id}/tokens\`, params)
+    return this.http.post(path\`/accounts/\${account_id}/wallets/\${id}/tokens\`, params, 'object')
   }
 
   /**
@@ -1737,12 +1757,12 @@ export class WalletsResource {
    * wallet then accepts nothing, and the gateway clears the flag with it.
    */
   removeToken(account_id: string, id: string, token_id: string): Promise<void> {
-    return this.http.delete(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}\`)
+    return this.http.delete(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}\`, 'nothing')
   }
 
   /** Re-enable an EXISTING holding. 404 when the wallet has none for the token — use addToken to create one. */
   enableToken(account_id: string, id: string, token_id: string): Promise<WalletTokenHolding> {
-    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}/enable\`)
+    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}/enable\`, undefined, 'object')
   }
 
   /**
@@ -1751,7 +1771,7 @@ export class WalletsResource {
    * other holdings are active (the last active one can be disabled, flag and all).
    */
   disableToken(account_id: string, id: string, token_id: string): Promise<WalletTokenHolding> {
-    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}/disable\`)
+    return this.http.patch(path\`/accounts/\${account_id}/wallets/\${id}/tokens/\${token_id}/disable\`, undefined, 'object')
   }
 }
 ${BUILD_QUERY}`
@@ -1787,7 +1807,7 @@ export class PaymentMethodsResource {
    * \`deactivated_by\`. An unknown account/address yields an empty array. No pagination.
    */
   list(query: PaymentMethodsQuery): Promise<PaymentMethodWallet[]> {
-    return this.http.get(\`/payment_methods\${buildQuery(query)}\`)
+    return this.http.get(\`/payment_methods\${buildQuery(query)}\`, 'list')
   }
 }
 ${BUILD_QUERY}`
@@ -1891,23 +1911,23 @@ export class WebhooksResource {
 
   /** Register a webhook. The response includes the shared_secret — shown only here and on rotateSecret. */
   create(params: CreateWebhookRequest): Promise<WebhookWithSecret> {
-    return this.http.post('/webhooks', params)
+    return this.http.post('/webhooks', params, 'id')
   }
 
   get(id: string): Promise<Webhook> {
-    return this.http.get(path\`/webhooks/\${id}\`)
+    return this.http.get(path\`/webhooks/\${id}\`, 'id')
   }
 
   update(id: string, params: UpdateWebhookRequest): Promise<Webhook> {
-    return this.http.patch(path\`/webhooks/\${id}\`, params)
+    return this.http.patch(path\`/webhooks/\${id}\`, params, 'id')
   }
 
   enable(id: string): Promise<Webhook> {
-    return this.http.put(path\`/webhooks/\${id}/enable\`)
+    return this.http.put(path\`/webhooks/\${id}/enable\`, undefined, 'id')
   }
 
   disable(id: string): Promise<Webhook> {
-    return this.http.put(path\`/webhooks/\${id}/disable\`)
+    return this.http.put(path\`/webhooks/\${id}/disable\`, undefined, 'id')
   }
 
   /**
@@ -1921,12 +1941,12 @@ export class WebhooksResource {
    * never honoured past the window, and a second rotation inside it drops the oldest key.
    */
   rotateSecret(id: string): Promise<WebhookWithSecret> {
-    return this.http.put(path\`/webhooks/\${id}/rotate_secret\`)
+    return this.http.put(path\`/webhooks/\${id}/rotate_secret\`, undefined, 'id')
   }
 
   /** Reset the delivery circuit breaker and re-enable the webhook. */
   resetCircuit(id: string): Promise<Webhook> {
-    return this.http.put(path\`/webhooks/\${id}/reset_circuit\`)
+    return this.http.put(path\`/webhooks/\${id}/reset_circuit\`, undefined, 'id')
   }
 
   /**
@@ -1937,7 +1957,7 @@ export class WebhooksResource {
    * Resolves whether or not the endpoint accepted it — read \`delivered\`.
    */
   test(id: string): Promise<WebhookTestResult> {
-    return this.http.post(path\`/webhooks/\${id}/test\`, {})
+    return this.http.post(path\`/webhooks/\${id}/test\`, {}, 'object')
   }
 
   /** List delivery attempts for a webhook. */
@@ -1965,11 +1985,11 @@ export class WebhooksResource {
    *   deliveries cannot be replayed either.
    */
   redeliver(id: string, callbackId: string): Promise<{ status: 'queued' }> {
-    return this.http.post(path\`/webhooks/\${id}/event_callbacks/\${callbackId}/redeliver\`, {})
+    return this.http.post(path\`/webhooks/\${id}/event_callbacks/\${callbackId}/redeliver\`, {}, 'object')
   }
 
   delete(id: string): Promise<void> {
-    return this.http.delete(path\`/webhooks/\${id}\`)
+    return this.http.delete(path\`/webhooks/\${id}\`, 'nothing')
   }
 }
 ${BUILD_QUERY}`
@@ -2094,11 +2114,11 @@ export class PayoutDestinationsResource {
   async create(params: CreatePayoutDestinationRequest): Promise<PayoutDestination> {
     checkLabel(params, true)
     checkMinimum(params, true)
-    return this.http.post('/payout_destinations', params)
+    return this.http.post('/payout_destinations', params, 'id')
   }
 
   get(id: string): Promise<PayoutDestination> {
-    return this.http.get(path\`/payout_destinations/\${id}\`)
+    return this.http.get(path\`/payout_destinations/\${id}\`, 'id')
   }
 
   /**
@@ -2113,7 +2133,7 @@ export class PayoutDestinationsResource {
   async update(id: string, params: UpdatePayoutDestinationRequest): Promise<PayoutDestination> {
     checkLabel(params, false)
     checkMinimum(params, false)
-    return this.http.patch(path\`/payout_destinations/\${id}\`, params)
+    return this.http.patch(path\`/payout_destinations/\${id}\`, params, 'id')
   }
 
   /**
@@ -2124,7 +2144,7 @@ export class PayoutDestinationsResource {
    * the destination's own wallet may delete it; an already deleted one is 404.
    */
   delete(id: string): Promise<PayoutDestination> {
-    return this.http.delete<PayoutDestination>(path\`/payout_destinations/\${id}\`)
+    return this.http.delete<PayoutDestination>(path\`/payout_destinations/\${id}\`, 'id')
   }
 
   /**
@@ -2135,7 +2155,7 @@ export class PayoutDestinationsResource {
    * cannot be read). A deleted destination still reads.
    */
   reserves(id: string): Promise<PayoutReserves> {
-    return this.http.get(path\`/payout_destinations/\${id}/reserves\`)
+    return this.http.get(path\`/payout_destinations/\${id}/reserves\`, 'object')
   }
 
   /**
@@ -2144,7 +2164,7 @@ export class PayoutDestinationsResource {
    * \`payout_destination_proof_missing\`) — check the credit at the venue, not here.
    */
   confirm(id: string): Promise<PayoutDestination> {
-    return this.http.post(path\`/payout_destinations/\${id}/confirm\`, {})
+    return this.http.post(path\`/payout_destinations/\${id}/confirm\`, {}, 'id')
   }
 
   /** The destination's audit trail — its own events and its payouts', newest first. */
@@ -2227,7 +2247,7 @@ export class PayoutsResource {
   }
 
   get(id: string): Promise<Payout> {
-    return this.http.get(path\`/payouts/\${id}\`)
+    return this.http.get(path\`/payouts/\${id}\`, 'id')
   }
 
   /** The payout's audit trail, newest first. */
@@ -2246,7 +2266,7 @@ export class PayoutsResource {
    * \`payout_already_signed\`.
    */
   prepare(params: PreparePayoutRequest): Promise<Payout> {
-    return this.http.post('/payouts/prepare', params)
+    return this.http.post('/payouts/prepare', params, 'id')
   }
 
   /**
@@ -2255,12 +2275,12 @@ export class PayoutsResource {
    * \`signed: true\` — \`resend\` it.
    */
   submit(id: string, params: SubmitTransactionRequest): Promise<Payout> {
-    return this.http.post(path\`/payouts/\${id}/submit\`, params)
+    return this.http.post(path\`/payouts/\${id}/submit\`, params, 'id')
   }
 
   /** Re-broadcast the stored signed transfer — same bytes, same nonce, same hash (202). */
   resend(id: string): Promise<Payout> {
-    return this.http.post(path\`/payouts/\${id}/resend\`, {})
+    return this.http.post(path\`/payouts/\${id}/resend\`, {}, 'id')
   }
 
   /**
@@ -2269,7 +2289,7 @@ export class PayoutsResource {
    * still be mined — resend it, or replace its nonce from the wallet.
    */
   cancel(id: string): Promise<Payout> {
-    return this.http.post(path\`/payouts/\${id}/cancel\`, {})
+    return this.http.post(path\`/payouts/\${id}/cancel\`, {}, 'id')
   }
 
   /**
@@ -2278,7 +2298,7 @@ export class PayoutsResource {
    * payout failed \`submission_timeout\` or \`dropped\` with a late or replacement hash.
    */
   submitByHash(id: string, params: SubmitByHashRequest): Promise<Payout> {
-    return this.http.post(path\`/payouts/\${id}/submitted\`, params)
+    return this.http.post(path\`/payouts/\${id}/submitted\`, params, 'id')
   }
 
   /**
@@ -2358,7 +2378,7 @@ export class ChainsResource {
 
   /** List active blockchains supported by RAIL0, optionally filtered. */
   list(params?: ListChainsParams): Promise<Blockchain[]> {
-    return this.http.get(\`/blockchains\${buildQuery(params)}\`)
+    return this.http.get(\`/blockchains\${buildQuery(params)}\`, 'list')
   }
 }
 
@@ -2419,7 +2439,7 @@ export class TokensResource {
    * @param active   Filter by active flag; omit for every token.
    */
   list(chain_id?: number, symbol?: string, active?: boolean): Promise<Token[]> {
-    return this.http.get(\`/tokens\${buildQuery({ chain_id: chain_id || undefined, symbol, active })}\`)
+    return this.http.get(\`/tokens\${buildQuery({ chain_id: chain_id || undefined, symbol, active })}\`, 'list')
   }
 }
 ${BUILD_QUERY}`
@@ -2498,7 +2518,7 @@ export class AnalyticsResource {
 
   /** Headline KPIs: order counts, by-status counts, refund/dispute/failed rates, per-(token, chain) volume, and per-chain gas (also sliced by status and by operation). */
   summary(filters?: AnalyticsFilters): Promise<AnalyticsSummary> {
-    return this.http.get(\`/analytics/summary\${buildQuery(filters)}\`)
+    return this.http.get(\`/analytics/summary\${buildQuery(filters)}\`, 'object')
   }
 
   /** Order count per time bucket (oldest first); single-token volume only when both token and chain are filtered. */
@@ -2506,7 +2526,7 @@ export class AnalyticsResource {
     filters?: AnalyticsFilters,
     options?: { interval?: AnalyticsInterval },
   ): Promise<AnalyticsBucket[]> {
-    return this.http.get(\`/analytics/timeseries\${buildQuery({ ...filters, interval: options?.interval })}\`)
+    return this.http.get(\`/analytics/timeseries\${buildQuery({ ...filters, interval: options?.interval })}\`, 'list')
   }
 
   /** Aggregate orders by a dimension. token/chain rows carry per-token volume; mode/status are counts only. */
@@ -2514,7 +2534,7 @@ export class AnalyticsResource {
     filters: AnalyticsFilters | undefined,
     options: { by: AnalyticsDimension },
   ): Promise<AnalyticsRow[]> {
-    return this.http.get(\`/analytics/breakdown\${buildQuery({ ...filters, by: options.by })}\`)
+    return this.http.get(\`/analytics/breakdown\${buildQuery({ ...filters, by: options.by })}\`, 'list')
   }
 }
 ${BUILD_QUERY}`
@@ -2530,7 +2550,7 @@ export class HealthResource {
 
   /** Report gateway liveness/readiness (DB, chain/contract counts). */
   get(): Promise<Health> {
-    return this.http.get('/health')
+    return this.http.get('/health', 'object')
   }
 }
 `

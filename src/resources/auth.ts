@@ -201,7 +201,7 @@ export class AuthResource {
   /** POST /auth/nonces — issue a single-use SIWE nonce. */
   getNonce(): Promise<{ nonce: string; expiresAt: string }> {
     return this.http
-      .post<{ nonce: string; expires_at: string }>('/auth/nonces', {})
+      .post<{ nonce: string; expires_at: string }>('/auth/nonces', {}, 'nonce')
       .then((r) => ({ nonce: r.nonce, expiresAt: r.expires_at }))
   }
 
@@ -217,7 +217,7 @@ export class AuthResource {
    * copy as compromised rather than assume the session is gone.
    */
   logout(): Promise<{ revoked: boolean }> {
-    return this.http.post<{ revoked: boolean }>('/auth/logout', {})
+    return this.http.post<{ revoked: boolean }>('/auth/logout', {}, 'object')
   }
 
   /**
@@ -238,7 +238,7 @@ export class AuthResource {
    * @param token - the JWT to revoke (a session or a write-mode token)
    */
   async revoke(token: string): Promise<void> {
-    await this.http.post<Record<string, never>>('/auth/revoke', { token })
+    await this.http.post<Record<string, never>>('/auth/revoke', { token }, 'object')
   }
 
   /**
@@ -272,6 +272,7 @@ export class AuthResource {
     const r = await this.http.post<{ revoked_all: boolean; cutoff_at: string }>(
       '/auth/revoke_all',
       proof,
+      'object',
     )
     return { revokedAll: r.revoked_all, cutoffAt: r.cutoff_at }
   }
@@ -298,10 +299,7 @@ export class AuthResource {
         name: string | null
         expires_at: string
         admin?: boolean
-      }>('/auth', {
-        message,
-        signature,
-      })
+      }>('/auth', { message, signature }, 'token')
       .then((r) => {
         this.http.setAuthToken(r.token)
         return {

@@ -311,6 +311,10 @@ capture, where the broadcast may already be in flight — those are never retrie
 `timeout`, after the gateway has answered, the call rejects instead of returning an empty
 value; so does a success that arrives empty (a `204` aside).
 
+**So is a success with the wrong body.** HTML from a proxy, a list that is not an array, a
+payment without its `id`: the call rejects with an `UnexpectedResponseError` (see
+[Error handling](#error-handling)) and is never retried.
+
 **`maxRetries` repeats reads only.** A write that got no answer, or lost it, may have been
 carried out: read the payment or payout before sending it again.
 
@@ -663,7 +667,11 @@ payout prepared for another destination or purpose.
 
 When its submit fails, `prepareAndSubmit` rejects with a `PayoutSubmitError`: the transfer
 was already signed and may be on its way. Read `payouts.get(err.payoutId)` before sending
-another one; `err.cause` is the original error (a `Rail0ApiError` when the gateway answered).
+another one; `err.cause` is the original error (a `Rail0ApiError` when the gateway refused it).
+
+`payouts.waitUntilSettled(id, options?)` polls until the payout is `confirmed` or `failed` and
+returns it, with the same options and errors as
+[`payments.waitUntilSettled`](#clientpayments): check which of the two it is.
 
 **Minimum and reserve.** `min_amount` is the venue's deposit minimum (base units): a
 payout below it is refused at prepare and again at submit with
@@ -918,6 +926,14 @@ const client = new Rail0Client({ baseUrl: 'https://api.rail0.xyz', logger: debug
 // [rail0] POST 202 https://.../payments/0x.../authorize 87ms
 ```
 
+`debugLogger` prints the bodies with their secrets masked: `token`, `shared_secret`,
+`signature`, `signed_transaction`, `message` and `private_key` read `[redacted]` at any
+depth; a `token` that is a contract address, as on a payment, is printed. **A custom logger gets the
+raw bodies**, session tokens and signed transactions included: mask them before storing.
+
+A logger that throws, or returns a promise that rejects, is ignored: it never changes the
+outcome of a request.
+
 ## Error handling
 
 Every 4xx / 5xx throws a `Rail0ApiError` carrying the gateway's code/title/detail
@@ -939,9 +955,14 @@ try {
 ```
 
 **`.code` is the only field to branch on** — the specific condition, straight from the
-gateway's `code`. A body that is not JSON (a proxy's HTML 502) still yields one:
-`code: 'unknown_error'` with `detail: 'HTTP <status>'`. `.error` is a deprecated alias
-that always equals `.code`.
+gateway's `code`. An answer without one (a proxy's HTML 502, a JSON body that is not the
+gateway's) still yields `code: 'unknown_error'` with `detail: 'HTTP <status>'`. `.error` is
+a deprecated alias that always equals `.code`.
+
+`.body` is the whole error body as received, for the extras some codes carry: with
+`payout_in_progress`, `err.body?.payout_id` names the payout to follow. Nothing in it is
+masked; it is not enumerable, so printing the error does not print it. `undefined` when the
+body was not a JSON object.
 
 `.title` and `.detail` come from the gateway's error catalogue, so the same condition
 always reads the same way whichever endpoint surfaced it; `.detail` is written to be
@@ -961,13 +982,20 @@ A **failed transaction** carries the same triple as `error_code`, `error_title` 
 `error_detail`, whether it reverted on-chain or was refused before broadcast.
 
 `.retryAfter` is the number of seconds parsed from the `Retry-After` response header
-on a `429` (the gateway's rate limiter advertises its window), or `undefined`. A `429` is
+on a `429` (the gateway's rate limiter advertises its window), or `undefined` (a value that
+is not a whole number of seconds, or is above a day, is ignored). A `429` is
 retried automatically only with `retryOn429: true` (see [Rate limits](#rate-limits));
 otherwise back off using this value.
 
 `err.hint` (or `describeError(code)`) is this SDK's own local advice, a *supplement* to
 `.detail` rather than a replacement — present only for codes worth adding a next step
 to, `undefined` otherwise.
+
+**`UnexpectedResponseError`** is a 2xx whose body is not what the call returns: not JSON, not
+a list, not an object, or a record without its `id` (a session without its `token`). It
+carries `.status`, `.method` and `.path`, never the body, and is never retried. After a write
+the operation may have been carried out: read the resource back before repeating it. A
+sign-in answered without a token leaves the client's current session in place.
 
 ### Ids in request paths
 
@@ -1076,7 +1104,7 @@ gen/
 
 src/
   core/
-    error.ts      Rail0ApiError
+    error.ts      Rail0ApiError, UnexpectedResponseError, PayoutSubmitError, WaitTimeoutError, hints
     http.ts       HttpClient (fetch, timeout, retry, logging, getPaginated)
     backoff.ts    rate-limit wait (throttleDelayMs)
     path.ts       path-segment encoding for ids

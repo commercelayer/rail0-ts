@@ -71,7 +71,7 @@ export class PayoutsResource {
   }
 
   get(id: string): Promise<Payout> {
-    return this.http.get(path`/payouts/${id}`)
+    return this.http.get(path`/payouts/${id}`, 'id')
   }
 
   /** The payout's audit trail, newest first. */
@@ -90,7 +90,7 @@ export class PayoutsResource {
    * `payout_already_signed`.
    */
   prepare(params: PreparePayoutRequest): Promise<Payout> {
-    return this.http.post('/payouts/prepare', params)
+    return this.http.post('/payouts/prepare', params, 'id')
   }
 
   /**
@@ -99,12 +99,12 @@ export class PayoutsResource {
    * `signed: true` — `resend` it.
    */
   submit(id: string, params: SubmitTransactionRequest): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/submit`, params)
+    return this.http.post(path`/payouts/${id}/submit`, params, 'id')
   }
 
   /** Re-broadcast the stored signed transfer — same bytes, same nonce, same hash (202). */
   resend(id: string): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/resend`, {})
+    return this.http.post(path`/payouts/${id}/resend`, {}, 'id')
   }
 
   /**
@@ -113,7 +113,7 @@ export class PayoutsResource {
    * still be mined — resend it, or replace its nonce from the wallet.
    */
   cancel(id: string): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/cancel`, {})
+    return this.http.post(path`/payouts/${id}/cancel`, {}, 'id')
   }
 
   /**
@@ -122,7 +122,7 @@ export class PayoutsResource {
    * payout failed `submission_timeout` or `dropped` with a late or replacement hash.
    */
   submitByHash(id: string, params: SubmitByHashRequest): Promise<Payout> {
-    return this.http.post(path`/payouts/${id}/submitted`, params)
+    return this.http.post(path`/payouts/${id}/submitted`, params, 'id')
   }
 
   /**

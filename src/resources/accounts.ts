@@ -20,7 +20,7 @@ export class AccountsResource {
 
   /** The account's profile: id, name, email, priority_tip, payment windows, email notifications, timestamps. */
   get(account_id: string): Promise<Account> {
-    return this.http.get(path`/accounts/${account_id}`)
+    return this.http.get(path`/accounts/${account_id}`, 'id')
   }
 
   /**
@@ -36,6 +36,6 @@ export class AccountsResource {
    * The account's `active` flag is operator-only and not exposed here.
    */
   update(account_id: string, params: UpdateAccountRequest): Promise<Account> {
-    return this.http.patch(path`/accounts/${account_id}`, params)
+    return this.http.patch(path`/accounts/${account_id}`, params, 'id')
   }
 }

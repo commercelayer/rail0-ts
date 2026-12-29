@@ -1,5 +1,5 @@
 // GENERATED — DO NOT EDIT. Run `pnpm generate` to regenerate.
-import type { HttpClient } from '../core/http.js'
+import type { HttpClient, RequestOptions } from '../core/http.js'
 import { path } from '../core/path.js'
 import type {
   Bytes32,
@@ -123,8 +123,13 @@ export interface IdempotentRequest {
   idempotencyKey?: string
 }
 
-function idempotencyHeader(opts?: IdempotentRequest): Record<string, string> | undefined {
-  return opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined
+function idempotency(opts?: IdempotentRequest): RequestOptions | undefined {
+  return opts?.idempotencyKey ? { headers: { 'Idempotency-Key': opts.idempotencyKey } } : undefined
+}
+
+// Refund phase 1 answers the signing payload alone: there is no transaction yet, so no id.
+function prepareAnswer(operation: TransactionOperation, body?: PrepareRequest): 'id' | 'object' {
+  return operation === 'refund' && body?.signature === undefined ? 'object' : 'id'
 }
 
 export class PaymentsResource {
@@ -140,7 +145,8 @@ export class PaymentsResource {
     return this.http.post(
       '/payments',
       params,
-      idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      'id',
+      idempotency(idempotencyKey ? { idempotencyKey } : undefined),
     )
   }
 
@@ -151,7 +157,7 @@ export class PaymentsResource {
 
   /** Fetch a payment's current state (DB status + live on-chain balances + transactions). */
   get(id: Bytes32): Promise<PaymentDetail> {
-    return this.http.get(path`/payments/${id}`)
+    return this.http.get(path`/payments/${id}`, 'id')
   }
 
   /**
@@ -166,7 +172,7 @@ export class PaymentsResource {
    * clears it; over 255 characters is a 422.
    */
   update(id: string, body: UpdatePaymentRequest): Promise<PaymentDetail> {
-    return this.http.patch(path`/payments/${id}`, body)
+    return this.http.patch(path`/payments/${id}`, body, 'id')
   }
 
   /** List a payment's on-chain transactions. */
@@ -187,7 +193,7 @@ export class PaymentsResource {
    * malformed or foreign transaction id all answer 404 alike.
    */
   getTransaction(id: Bytes32, transactionId: string): Promise<Transaction> {
-    return this.http.get(path`/payments/${id}/transactions/${transactionId}`)
+    return this.http.get(path`/payments/${id}/transactions/${transactionId}`, 'id')
   }
 
   /**
@@ -207,12 +213,12 @@ export class PaymentsResource {
    * which the gateway records in its audit log as `transaction.redrive`.
    */
   redrive(id: Bytes32, transactionId: string): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/transactions/${transactionId}/redrive`, {})
+    return this.http.post(path`/payments/${id}/transactions/${transactionId}/redrive`, {}, 'id')
   }
 
   /** Store the payer's EIP-3009 signature (moves the payment to `signed`). */
   sign(id: Bytes32, params: PayerSignatureRequest): Promise<PaymentDetail> {
-    return this.http.put(path`/payments/${id}/sign`, params)
+    return this.http.put(path`/payments/${id}/sign`, params, 'id')
   }
 
   /** List the payment's dispute open/close history (paginated). */
@@ -239,7 +245,12 @@ export class PaymentsResource {
     body?: PrepareRequest,
     opts?: IdempotentRequest,
   ): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/${operation}/prepare`, body, idempotencyHeader(opts))
+    return this.http.post(
+      path`/payments/${id}/${operation}/prepare`,
+      body,
+      prepareAnswer(operation, body),
+      idempotency(opts),
+    )
   }
 
   /** Broadcast a signed transaction for an operation (HTTP 202, async). */
@@ -248,7 +259,7 @@ export class PaymentsResource {
     operation: TransactionOperation,
     params: SubmitTransactionRequest,
   ): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/${operation}`, params)
+    return this.http.post(path`/payments/${id}/${operation}`, params, 'id')
   }
 
   /** Record an already-broadcast transaction by hash (MetaMask signs+broadcasts in one step).
@@ -260,7 +271,7 @@ export class PaymentsResource {
     operation: TransactionOperation,
     params: SubmitByHashRequest,
   ): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/${operation}/submitted`, params)
+    return this.http.post(path`/payments/${id}/${operation}/submitted`, params, 'id')
   }
 
   // ── Operation-specific pairs (payee unless noted) ──────────────────
@@ -271,18 +282,19 @@ export class PaymentsResource {
     return this.http.post(
       path`/payments/${id}/authorize/prepare`,
       undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   authorize(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/authorize`, params)
+    return this.http.post(path`/payments/${id}/authorize`, params, 'id')
   }
 
   chargePrepare(id: Bytes32, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/charge/prepare`, undefined, idempotencyHeader(opts))
+    return this.http.post(path`/payments/${id}/charge/prepare`, undefined, 'id', idempotency(opts))
   }
   charge(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/charge`, params)
+    return this.http.post(path`/payments/${id}/charge`, params, 'id')
   }
 
   /** `amount` is a human decimal (e.g. "10.50") — the gateway converts to token base units. */
@@ -290,18 +302,19 @@ export class PaymentsResource {
     return this.http.post(
       path`/payments/${id}/capture/prepare`,
       { amount },
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   capture(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/capture`, params)
+    return this.http.post(path`/payments/${id}/capture`, params, 'id')
   }
 
   voidPrepare(id: Bytes32, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/void/prepare`, undefined, idempotencyHeader(opts))
+    return this.http.post(path`/payments/${id}/void/prepare`, undefined, 'id', idempotency(opts))
   }
   void(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/void`, params)
+    return this.http.post(path`/payments/${id}/void`, params, 'id')
   }
 
   /**
@@ -313,11 +326,12 @@ export class PaymentsResource {
     return this.http.post(
       path`/payments/${id}/release/prepare`,
       from ? { from } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   release(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/release`, params)
+    return this.http.post(path`/payments/${id}/release`, params, 'id')
   }
 
   /**
@@ -329,10 +343,15 @@ export class PaymentsResource {
    * `refund_reason` / `refund_reason_description` / `refund_note`.
    */
   refundPrepare(id: Bytes32, body: PrepareRequest, opts?: IdempotentRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/refund/prepare`, body, idempotencyHeader(opts))
+    return this.http.post(
+      path`/payments/${id}/refund/prepare`,
+      body,
+      prepareAnswer('refund', body),
+      idempotency(opts),
+    )
   }
   refund(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/refund`, params)
+    return this.http.post(path`/payments/${id}/refund`, params, 'id')
   }
 
   /**
@@ -350,11 +369,12 @@ export class PaymentsResource {
     return this.http.post(
       path`/payments/${id}/dispute/prepare`,
       reason ? { reason } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   dispute(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/dispute`, params)
+    return this.http.post(path`/payments/${id}/dispute`, params, 'id')
   }
 
   /**
@@ -372,23 +392,24 @@ export class PaymentsResource {
     return this.http.post(
       path`/payments/${id}/dispute/close/prepare`,
       reason ? { reason } : undefined,
-      idempotencyHeader(opts),
+      'id',
+      idempotency(opts),
     )
   }
   closeDispute(id: Bytes32, params: SubmitTransactionRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/dispute/close`, params)
+    return this.http.post(path`/payments/${id}/dispute/close`, params, 'id')
   }
 
   /** Report an already-broadcast dispute tx by hash (MetaMask buyer flow). Payer-only:
    *  the payer authenticates account-less via SIWE, since the bare hash carries no
    *  signature. The payer's counterpart to submitByHash. */
   disputeSubmitByHash(id: Bytes32, params: SubmitByHashRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/dispute/submitted`, params)
+    return this.http.post(path`/payments/${id}/dispute/submitted`, params, 'id')
   }
 
   /** Report an already-broadcast close-dispute tx by hash (MetaMask buyer flow). Payer-only. */
   closeDisputeSubmitByHash(id: Bytes32, params: SubmitByHashRequest): Promise<Transaction> {
-    return this.http.post(path`/payments/${id}/dispute/close/submitted`, params)
+    return this.http.post(path`/payments/${id}/dispute/close/submitted`, params, 'id')
   }
 }
 

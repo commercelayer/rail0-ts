@@ -1,4 +1,5 @@
-import type { ApiErrorBody } from '../resources/types.js'
+/** `value` when it is a string, else undefined: an error body can hold anything. */
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
 export class Rail0ApiError extends Error {
   readonly status: number
@@ -10,6 +11,9 @@ export class Rail0ApiError extends Error {
    * was trimmed to exactly code/title/detail and the `error`/`status` aliases were
    * deleted rather than dual-sent (rail0-gateway#252), so a fallback would only ever
    * read fields that cannot arrive.
+   *
+   * `unknown_error` when the answer names none: a proxy's HTML page, an empty body, JSON
+   * that is not the gateway's (`body` then has what did arrive).
    */
   readonly code: string
   /** Short label for the failure, e.g. "Not enough balance". */
@@ -25,18 +29,32 @@ export class Rail0ApiError extends Error {
    * Present only on 429 (rate-limited) responses that advertise a window.
    */
   readonly retryAfter?: number
+  /**
+   * The whole JSON error body as received, nothing masked: the gateway puts extras beside
+   * code/title/detail, such as `payout_id` with `payout_in_progress`. Undefined when the
+   * body was not a JSON object. Not enumerable, so that printing or serialising the error
+   * does not spill it.
+   */
+  declare readonly body: Record<string, unknown> | undefined
 
-  constructor(status: number, body: ApiErrorBody, retryAfter?: number) {
-    super(body.detail ?? `HTTP ${status}`)
+  constructor(status: number, body: unknown, retryAfter?: number) {
+    const fields =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : undefined
+    const code = text(fields?.code)
+    const title = text(fields?.title)
+    const detail = text(fields?.detail) ?? (code ? undefined : `HTTP ${status}`)
+    super(detail ?? `HTTP ${status}`)
     this.name = 'Rail0ApiError'
     this.status = status
-    this.code = body.code
+    this.code = code || 'unknown_error'
     // Assigned only when present: exactOptionalPropertyTypes rejects an explicit
     // undefined on an optional field (same reason retryAfter is guarded below).
-    const detail = body.detail
-    if (body.title !== undefined) this.title = body.title
+    if (title !== undefined) this.title = title
     if (detail !== undefined) this.detail = detail
     if (retryAfter !== undefined) this.retryAfter = retryAfter
+    Object.defineProperty(this, 'body', { value: fields, enumerable: false })
   }
 
   /**
@@ -78,6 +96,59 @@ export class PayoutSubmitError extends Error {
     })
     this.name = 'PayoutSubmitError'
     this.payoutId = payoutId
+  }
+}
+
+/**
+ * The gateway, or something in front of it, answered 2xx with a body that is not what the
+ * call returns: HTML, a list where an object belongs, a payment without its `id`. Reading
+ * it as a success would report work that may not have been done, so it is an error, and it
+ * is never retried.
+ *
+ * After a write it does NOT mean that nothing happened: read the resource back before
+ * repeating the call. The body is not in the message, as it may hold secrets.
+ */
+export class UnexpectedResponseError extends Error {
+  readonly status: number
+  readonly method: string
+  /** The request path, without its query. */
+  readonly path: string
+
+  constructor(status: number, method: string, path: string, problem: string) {
+    const route = path.replace(/\?.*$/, '')
+    super(
+      `unexpected answer to ${method} ${route} (HTTP ${status}): ${problem}${
+        method === 'GET'
+          ? ''
+          : '. The operation may have been carried out: read the resource back before repeating it'
+      }`,
+    )
+    this.name = 'UnexpectedResponseError'
+    this.status = status
+    this.method = method
+    this.path = route
+  }
+}
+
+/**
+ * `waitUntilSettled` reached its deadline. It says nothing about the operation, which may
+ * still complete: read the record again before repeating anything.
+ */
+export class WaitTimeoutError<T = unknown> extends Error {
+  /** The id that was waited for, as passed. */
+  readonly id: string
+  /** The last record read, or undefined when no read succeeded. */
+  readonly last: T | undefined
+
+  /** `cause` is the last failed read, when the wait ended on one. */
+  constructor(id: string, last: T | undefined, timeoutMs: number, cause?: unknown) {
+    super(
+      `${id} has not settled after ${timeoutMs / 1000}s. The operation may still complete: read it again before repeating anything`,
+      cause === undefined ? undefined : { cause },
+    )
+    this.name = 'WaitTimeoutError'
+    this.id = id
+    this.last = last
   }
 }
 

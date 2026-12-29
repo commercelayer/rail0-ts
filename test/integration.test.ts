@@ -5,6 +5,7 @@ import type { PaymentConfig } from '../src/resources/types.js'
 const BASE_URL = 'http://localhost:3000'
 
 const PAYMENT_ID = '0x1111111111111111111111111111111111111111111111111111111111111111' as const
+const UUID = '019e748b-da9a-7c3f-ba32-50572ffd5388'
 const PAYER = '0xBuyerAddress000000000000000000000000000000' as const
 const PAYEE = '0xMerchantAddress0000000000000000000000000000' as const
 
@@ -39,6 +40,7 @@ describe('payments', () => {
   it('GET /payments/:rail0_id returns status and config fields', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
       ok({
+        id: UUID,
         rail0_id: PAYMENT_ID,
         status: 'authorized',
         mode: 'authorize',
@@ -63,7 +65,7 @@ describe('payments', () => {
 
   it('POST authorize returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.authorize(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -75,7 +77,7 @@ describe('payments', () => {
 
   it('POST charge returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.charge(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -86,7 +88,7 @@ describe('payments', () => {
 
   it('POST capture returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.capture(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -97,7 +99,7 @@ describe('payments', () => {
 
   it('POST void returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.void(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -108,7 +110,7 @@ describe('payments', () => {
 
   it('POST release returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.release(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -119,7 +121,7 @@ describe('payments', () => {
 
   it('POST refund returns a submitting transaction', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ rail0_id: PAYMENT_ID, status: 'submitting' }),
+      ok({ id: UUID, rail0_id: PAYMENT_ID, status: 'submitting' }),
     )
     const res = await client().payments.refund(PAYMENT_ID, {
       signed_transaction: '0x02f8ab',
@@ -129,9 +131,7 @@ describe('payments', () => {
   })
 
   it('GET /payments returns paginated list', async () => {
-    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
-      ok({ data: [], meta: { page: 1, per_page: 20, total: 0 } }),
-    )
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(ok([]))
     const res = await client().payments.list()
 
     expect(res.data).toBeInstanceOf(Array)
@@ -141,6 +141,7 @@ describe('payments', () => {
   it('POST /payments/hash returns a bytes32 digest via create', async () => {
     vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
       ok({
+        id: UUID,
         rail0_id: PAYMENT_ID,
         config_hash: `0x${'dd'.repeat(32)}`,
         payment: PAYMENT,

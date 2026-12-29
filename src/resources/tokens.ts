@@ -22,6 +22,7 @@ export class TokensResource {
   list(chain_id?: number, symbol?: string, active?: boolean): Promise<Token[]> {
     return this.http.get(
       `/tokens${buildQuery({ chain_id: chain_id || undefined, symbol, active })}`,
+      'list',
     )
   }
 }
