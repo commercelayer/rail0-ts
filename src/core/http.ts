@@ -69,7 +69,11 @@ export interface HttpClientOptions {
   baseUrl: string
   /** Default headers merged into every request. Useful for API keys or correlation IDs. */
   headers?: Record<string, string>
-  /** Timeout in milliseconds of each attempt, reading the response body included. Default: 30 000. */
+  /**
+   * Timeout in milliseconds of each attempt, reading the response body included. Default:
+   * 30 000. A call that runs out of it rejects with a `DOMException` named `TimeoutError`; one
+   * cancelled through `signal` rejects with that signal's own reason (`AbortError` by default).
+   */
   timeout?: number
   /** Optional logger. Pass `debugLogger` for built-in console output, or a custom function to integrate with pino / winston / etc. */
   logger?: Logger
@@ -224,6 +228,29 @@ function cursorFromLink(uri: string | undefined): string | undefined {
   return new URLSearchParams(uri.slice(q + 1)).get('after') || undefined
 }
 
+/**
+ * `base` with `extra` on top. Header names are case-insensitive: a plain spread keeps
+ * `authorization` beside `Authorization`, and fetch then sends both values in one header.
+ */
+function mergeHeaders(
+  base: Record<string, string>,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const merged = { ...base }
+  for (const [name, value] of Object.entries(extra)) {
+    dropHeader(merged, name)
+    merged[name] = value
+  }
+  return merged
+}
+
+/** Remove a header from `headers`, however its name is written. */
+function dropHeader(headers: Record<string, string>, name: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key]
+  }
+}
+
 export class HttpClient {
   private readonly baseUrl: string
   private readonly headers: Record<string, string>
@@ -237,7 +264,7 @@ export class HttpClient {
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '')
-    this.headers = { 'Content-Type': 'application/json', ...options.headers }
+    this.headers = mergeHeaders({ 'Content-Type': 'application/json' }, options.headers)
     this.timeout = options.timeout ?? 30_000
     this.logger = options.logger
     this.maxRetries = options.maxRetries ?? 0
@@ -251,11 +278,11 @@ export class HttpClient {
    * Set (or clear) the Bearer token sent on every subsequent request. Pass a JWT
    * to authenticate a long-lived client after `auth.login()`; pass null/undefined
    * to clear it. Additive — a token may still be supplied at construction via
-   * `headers`.
+   * `headers`, and this replaces it however that header's name was written.
    */
   setAuthToken(token: string | null | undefined): void {
+    dropHeader(this.headers, 'Authorization')
     if (token) this.headers.Authorization = `Bearer ${token}`
-    else delete this.headers.Authorization
   }
 
   /** Wait `ms`; the client's signal, or `signal`, cancels it. */
@@ -348,12 +375,8 @@ export class HttpClient {
   }
 
   private requestHeaders(options: RequestOptions): Record<string, string> {
-    const headers = { ...this.headers, ...options.headers }
-    if (options.anonymous) {
-      for (const name of Object.keys(headers)) {
-        if (name.toLowerCase() === 'authorization') delete headers[name]
-      }
-    }
+    const headers = mergeHeaders(this.headers, options.headers)
+    if (options.anonymous) dropHeader(headers, 'Authorization')
     return headers
   }
 
@@ -388,7 +411,15 @@ export class HttpClient {
       }
 
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), timeout)
+      // Its own reason: a bare abort() is what a caller's cancellation looks like, and a
+      // write that timed out may have been carried out.
+      const timer = setTimeout(
+        () =>
+          controller.abort(
+            new DOMException(`${method} timed out after ${timeout} ms`, 'TimeoutError'),
+          ),
+        timeout,
+      )
       // The caller's cancellation and the per-attempt timeout are separate reasons to give
       // up, and fetch takes one signal — so the caller's is forwarded onto the internal
       // controller.
