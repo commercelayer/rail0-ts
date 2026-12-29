@@ -22,6 +22,12 @@ describe('toBaseUnits', () => {
     expect(toBaseUnits('1.234567', 6)).toBe('1234567')
   })
 
+  it('ignores trailing zeros of the fraction, as the gateway does', () => {
+    expect(toBaseUnits('10.50000000', 6)).toBe('10500000')
+    expect(toBaseUnits('10.000', 0)).toBe('10')
+    expect(() => toBaseUnits('10.5000001', 6)).toThrow(/7 decimal places/)
+  })
+
   it('rejects malformed amounts and bad decimals', () => {
     expect(() => toBaseUnits('', 6)).toThrow()
     expect(() => toBaseUnits('1.2.3', 6)).toThrow()
@@ -75,6 +81,26 @@ describe('describeError', () => {
   it('describes the own-wallet and suspended add-wallet codes (gateway #411)', () => {
     expect(describeError('not_your_wallet')).toContain('signed in with')
     expect(describeError('wallet_add_unavailable')).toContain('not available yet')
+  })
+
+  it('describes the payout, session and settings codes of gateway v1.3.0', () => {
+    expect(describeError('payout_in_progress')).toBe(
+      'a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed',
+    )
+    for (const code of [
+      'payout_fee_above_prepared',
+      'fee_changed',
+      'token_expired',
+      'token_revoked',
+      'invalid_token',
+      'missing_authorization',
+      'account_required',
+      'foreign_transaction_hash',
+      'invalid_payment_windows',
+      'default_payment_method',
+    ]) {
+      expect(describeError(code), code).toBeTruthy()
+    }
   })
 
   it('describes the public onboarding codes of POST /signup and POST /claim', () => {

@@ -28,15 +28,15 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }} # empty outside workflow_call: the event's own commit
 
       # Version from package.json's packageManager field, so CI and local installs
       # resolve the lockfile identically.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22   # package.json engines: node >=22
           cache: pnpm
@@ -58,6 +58,10 @@ jobs:
       # a vendored tarball, so a build that only breaks under tsup must fail here.
       - name: Build
         run: pnpm build
+
+      # The noble packages are ES modules only: the CommonJS file must not require() them.
+      - name: Load the CommonJS build without require(esm)
+        run: pnpm check:cjs
 
       # Packs the package and checks that every resolver (node10, node16 from CJS and
       # from ESM, bundler) finds types matching the JS it loads. The `exports` map once

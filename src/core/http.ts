@@ -1,6 +1,6 @@
-import type { ApiErrorBody } from '../resources/types.js'
 import { throttleDelayMs } from './backoff.js'
-import { Rail0ApiError } from './error.js'
+import { Rail0ApiError, RedirectRefusedError, UnexpectedResponseError } from './error.js'
+import { redact } from './redact.js'
 
 /** One log record emitted by the HTTP client per request attempt. */
 export interface LogEntry {
@@ -16,7 +16,7 @@ export interface LogEntry {
   durationMs: number
   /** Parsed JSON response body. */
   responseBody?: unknown
-  /** Network error or `Rail0ApiError` for non-2xx responses. */
+  /** Network error, `Rail0ApiError` for non-2xx responses, or `UnexpectedResponseError`. */
   error?: unknown
   /** 1-based attempt number. Present only when `maxRetries > 0`. */
   attempt?: number
@@ -29,11 +29,20 @@ export interface LogEntry {
  *
  * Pass `debugLogger` for built-in `console.debug` output, or supply your own function
  * to route entries into pino, winston, or any observability pipeline.
+ *
+ * A custom logger receives the RAW bodies: session tokens, signatures, signed transactions
+ * and webhook secrets included. Mask them before they are stored (`debugLogger` does).
+ *
+ * A logger cannot change the outcome of a request: whatever it throws, or rejects with
+ * when it is async, is ignored.
  */
 export type Logger = (entry: LogEntry) => void
 
 /**
- * Built-in logger that writes a one-line summary to `console.debug`.
+ * Built-in logger that writes a one-line summary to `console.debug`. Secrets in the
+ * bodies (`token`, `shared_secret`, `signature`, `signed_transaction`, `message`,
+ * `private_key`, at any depth) are printed as `[redacted]`; a `token` that is a contract
+ * address is not one.
  *
  * ```ts
  * const client = new Rail0Client({ baseUrl: '...', logger: debugLogger })
@@ -48,8 +57,8 @@ export function debugLogger(entry: LogEntry): void {
       : ''
   console.debug(
     `[rail0]${flag}${attemptInfo} ${entry.method}${status} ${entry.url} ${entry.durationMs}ms`,
-    ...(entry.requestBody !== undefined ? ['→', entry.requestBody] : []),
-    ...(entry.responseBody !== undefined ? ['←', entry.responseBody] : []),
+    ...(entry.requestBody !== undefined ? ['→', redact(entry.requestBody)] : []),
+    ...(entry.responseBody !== undefined ? ['←', redact(entry.responseBody)] : []),
     ...(entry.error !== undefined ? ['!', entry.error] : []),
   )
 }
@@ -60,7 +69,11 @@ export interface HttpClientOptions {
   baseUrl: string
   /** Default headers merged into every request. Useful for API keys or correlation IDs. */
   headers?: Record<string, string>
-  /** Timeout in milliseconds of each attempt, reading the response body included. Default: 30 000. */
+  /**
+   * Timeout in milliseconds of each attempt, reading the response body included. Default:
+   * 30 000. A call that runs out of it rejects with a `DOMException` named `TimeoutError`; one
+   * cancelled through `signal` rejects with that signal's own reason (`AbortError` by default).
+   */
   timeout?: number
   /** Optional logger. Pass `debugLogger` for built-in console output, or a custom function to integrate with pino / winston / etc. */
   logger?: Logger
@@ -115,10 +128,14 @@ export interface HttpClientOptions {
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason)
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      // Beyond this setTimeout overflows and fires at once.
+      Math.min(ms, 2 ** 31 - 1),
+    )
     const onAbort = () => {
       clearTimeout(timer)
       reject(signal?.reason)
@@ -130,14 +147,50 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Parse the `Retry-After` header into a number of seconds. The gateway's rate
  * limiter advertises the throttle window as an integer count of seconds (never an
- * HTTP-date), so we only accept the delta-seconds form; anything else yields
- * undefined. Only meaningful on a 429 response, but harmless elsewhere.
+ * HTTP-date), so we only accept the delta-seconds form; anything else, and a wait of
+ * more than a day, yields undefined. Only meaningful on a 429 response, but harmless
+ * elsewhere.
  */
 function retryAfterSeconds(response: Response): number | undefined {
   const raw = response.headers.get('Retry-After')
-  if (raw == null) return undefined
+  if (raw == null || !/^\d+$/.test(raw.trim())) return undefined
   const n = Number(raw)
-  return Number.isFinite(n) ? n : undefined
+  return n <= 86_400 ? n : undefined
+}
+
+/**
+ * What a 2xx body must be for the call to have succeeded:
+ * - `'list'`: an array;
+ * - `'object'`: an object, whatever its fields;
+ * - `'id'` / `'token'` / `'nonce'`: an object whose field of that name is a non-empty
+ *   string: the one field without which the answer is useless;
+ * - `'nothing'`: a 204, or any JSON.
+ */
+export type Expected = 'list' | 'object' | 'id' | 'token' | 'nonce' | 'nothing'
+
+/** Why `data` is not what the call expects, or undefined when it is. Never quotes the body. */
+function mismatch(data: unknown, expected: Expected): string | undefined {
+  if (expected === 'nothing') return undefined
+  if (expected === 'list') return Array.isArray(data) ? undefined : 'the body is not a list'
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    return 'the body is not an object'
+  }
+  if (expected === 'object') return undefined
+  const key = (data as Record<string, unknown>)[expected]
+  return typeof key === 'string' && key !== '' ? undefined : `the body has no \`${expected}\``
+}
+
+/** Per-request overrides. */
+export interface RequestOptions {
+  headers?: Record<string, string>
+  /** Send no Authorization header, even when the client holds a session. */
+  anonymous?: boolean
+  /** Cancels this request, beside the client's own signal. */
+  signal?: AbortSignal | undefined
+  /** Upper bound on the client's timeout for this request, in ms. */
+  maxTimeout?: number
+  /** One attempt only, whatever the client's retry options. */
+  noRetry?: boolean
 }
 
 /**
@@ -175,6 +228,29 @@ function cursorFromLink(uri: string | undefined): string | undefined {
   return new URLSearchParams(uri.slice(q + 1)).get('after') || undefined
 }
 
+/**
+ * `base` with `extra` on top. Header names are case-insensitive: a plain spread keeps
+ * `authorization` beside `Authorization`, and fetch then sends both values in one header.
+ */
+function mergeHeaders(
+  base: Record<string, string>,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const merged = { ...base }
+  for (const [name, value] of Object.entries(extra)) {
+    dropHeader(merged, name)
+    merged[name] = value
+  }
+  return merged
+}
+
+/** Remove a header from `headers`, however its name is written. */
+function dropHeader(headers: Record<string, string>, name: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key]
+  }
+}
+
 export class HttpClient {
   private readonly baseUrl: string
   private readonly headers: Record<string, string>
@@ -188,7 +264,7 @@ export class HttpClient {
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '')
-    this.headers = { 'Content-Type': 'application/json', ...options.headers }
+    this.headers = mergeHeaders({ 'Content-Type': 'application/json' }, options.headers)
     this.timeout = options.timeout ?? 30_000
     this.logger = options.logger
     this.maxRetries = options.maxRetries ?? 0
@@ -202,31 +278,48 @@ export class HttpClient {
    * Set (or clear) the Bearer token sent on every subsequent request. Pass a JWT
    * to authenticate a long-lived client after `auth.login()`; pass null/undefined
    * to clear it. Additive — a token may still be supplied at construction via
-   * `headers`.
+   * `headers`, and this replaces it however that header's name was written.
    */
   setAuthToken(token: string | null | undefined): void {
+    dropHeader(this.headers, 'Authorization')
     if (token) this.headers.Authorization = `Bearer ${token}`
-    else delete this.headers.Authorization
   }
 
-  async get<T>(path: string): Promise<T> {
-    return (await this.send<T>('GET', path)).data
+  /** Wait `ms`; the client's signal, or `signal`, cancels it. */
+  wait(ms: number, signal?: AbortSignal): Promise<void> {
+    return sleep(ms, this.cancelledBy(signal))
   }
 
-  async put<T>(path: string, body?: unknown): Promise<T> {
-    return (await this.send<T>('PUT', path, body)).data
+  /** The client's cancellation and the call's own, as one signal. */
+  cancelledBy(signal?: AbortSignal): AbortSignal | undefined {
+    return signal && this.signal ? AbortSignal.any([this.signal, signal]) : (signal ?? this.signal)
   }
 
-  async post<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
-    return (await this.send<T>('POST', path, body, headers)).data
+  // Every call states what its answer must be: a 2xx that is anything else is an
+  // UnexpectedResponseError, never a success.
+  async get<T>(path: string, expected: Expected, options?: RequestOptions): Promise<T> {
+    return (await this.send<T>('GET', path, expected, undefined, options)).data
   }
 
-  async patch<T>(path: string, body?: unknown): Promise<T> {
-    return (await this.send<T>('PATCH', path, body)).data
+  async put<T>(path: string, body: unknown, expected: Expected): Promise<T> {
+    return (await this.send<T>('PUT', path, expected, body)).data
   }
 
-  async delete<T = void>(path: string): Promise<T> {
-    return (await this.send<T>('DELETE', path)).data
+  async post<T>(
+    path: string,
+    body: unknown,
+    expected: Expected,
+    options?: RequestOptions,
+  ): Promise<T> {
+    return (await this.send<T>('POST', path, expected, body, options)).data
+  }
+
+  async patch<T>(path: string, body: unknown, expected: Expected): Promise<T> {
+    return (await this.send<T>('PATCH', path, expected, body)).data
+  }
+
+  async delete<T = void>(path: string, expected: Expected): Promise<T> {
+    return (await this.send<T>('DELETE', path, expected)).data
   }
 
   /**
@@ -245,8 +338,7 @@ export class HttpClient {
       next_cursor?: string
     }
   }> {
-    const { data, headers } = await this.send<T[]>('GET', path)
-    const arr = Array.isArray(data) ? data : []
+    const { data: arr, headers } = await this.send<T[]>('GET', path, 'list')
     const num = (name: string, fallback: number): number => {
       const raw = headers.get(name)
       const n = raw == null ? Number.NaN : Number(raw)
@@ -272,16 +364,39 @@ export class HttpClient {
     }
   }
 
+  /** Hand an entry to the logger. A failing logger, sync or async, never fails the request. */
+  private log(entry: LogEntry): void {
+    try {
+      const result: unknown = this.logger?.(entry)
+      if (result !== undefined) Promise.resolve(result).catch(() => {})
+    } catch {
+      // Ignored on purpose: the request may already have moved money.
+    }
+  }
+
+  private requestHeaders(options: RequestOptions): Record<string, string> {
+    const headers = mergeHeaders(this.headers, options.headers)
+    if (options.anonymous) dropHeader(headers, 'Authorization')
+    return headers
+  }
+
   private async send<T>(
     method: string,
     path: string,
+    expected: Expected,
     body?: unknown,
-    extraHeaders?: Record<string, string>,
+    options: RequestOptions = {},
   ): Promise<{ data: T; headers: Headers }> {
     const url = `${this.baseUrl}${path}`
+    const signal = this.cancelledBy(options.signal)
+    const timeout = Math.min(this.timeout, options.maxTimeout ?? this.timeout)
     // A retry budget of at least 1 when retryOn429 is on, so the flag works on its own:
     // requiring maxRetries as well would have made it a silent no-op.
-    const retryBudget = this.retryOn429 ? Math.max(this.maxRetries, 1) : this.maxRetries
+    const retryBudget = options.noRetry
+      ? 0
+      : this.retryOn429
+        ? Math.max(this.maxRetries, 1)
+        : this.maxRetries
     const maxAttempts = retryBudget + 1
     const trackAttempts = retryBudget > 0
     // Set when a 429 asked for a specific wait; -1 means "use the exponential backoff".
@@ -291,24 +406,32 @@ export class HttpClient {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (attempt > 1) {
-        await sleep(waitMs >= 0 ? waitMs : this.retryDelay * 2 ** (attempt - 2), this.signal)
+        await sleep(waitMs >= 0 ? waitMs : this.retryDelay * 2 ** (attempt - 2), signal)
         waitMs = -1
       }
 
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), this.timeout)
+      // Its own reason: a bare abort() is what a caller's cancellation looks like, and a
+      // write that timed out may have been carried out.
+      const timer = setTimeout(
+        () =>
+          controller.abort(
+            new DOMException(`${method} timed out after ${timeout} ms`, 'TimeoutError'),
+          ),
+        timeout,
+      )
       // The caller's cancellation and the per-attempt timeout are separate reasons to give
       // up, and fetch takes one signal — so the caller's is forwarded onto the internal
       // controller.
-      const onCallerAbort = () => controller.abort(this.signal?.reason)
-      this.signal?.addEventListener('abort', onCallerAbort, { once: true })
-      if (this.signal?.aborted) controller.abort(this.signal.reason)
+      const onCallerAbort = () => controller.abort(signal?.reason)
+      signal?.addEventListener('abort', onCallerAbort, { once: true })
+      if (signal?.aborted) controller.abort(signal.reason)
       // Both cover the whole exchange, body included: `fetch` resolves at the HEADERS, and
       // releasing them there left a body that stalled waiting far beyond `timeout`, deaf to
       // the caller's cancellation too.
       const release = () => {
         clearTimeout(timer)
-        this.signal?.removeEventListener('abort', onCallerAbort)
+        signal?.removeEventListener('abort', onCallerAbort)
       }
       const start = Date.now()
 
@@ -316,17 +439,19 @@ export class HttpClient {
       try {
         response = await fetch(url, {
           method,
-          headers: extraHeaders ? { ...this.headers, ...extraHeaders } : this.headers,
+          headers: this.requestHeaders(options),
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: controller.signal,
+          // A followed redirect can turn a write into a GET: see RedirectRefusedError.
+          redirect: method === 'GET' ? 'follow' : 'manual',
         })
       } catch (err) {
         release()
         // Only a read is asked again: a write that got no answer may have been carried out
         // all the same, and repeating it can do the work twice. A caller who cancelled does
         // not want another attempt either.
-        const willRetry = method === 'GET' && attempt < maxAttempts && this.signal?.aborted !== true
-        this.logger?.({
+        const willRetry = method === 'GET' && attempt < maxAttempts && signal?.aborted !== true
+        this.log({
           method,
           url,
           requestBody: body,
@@ -338,15 +463,30 @@ export class HttpClient {
         throw err
       }
 
+      // A browser hides the status of an unfollowed redirect behind this type.
+      if (
+        response.type === 'opaqueredirect' ||
+        (method !== 'GET' && [301, 302, 303, 307, 308].includes(response.status))
+      ) {
+        release()
+        controller.abort() // Nobody reads the body: let the connection go.
+        const error = new RedirectRefusedError(method, path)
+        this.log({
+          method,
+          url,
+          requestBody: body,
+          status: response.status,
+          durationMs: Date.now() - start,
+          error,
+          ...(trackAttempts ? { attempt, willRetry: false } : {}),
+        })
+        throw error
+      }
+
       if (!response.ok) {
-        // A body that is not JSON (a proxy's HTML 502, an empty 503) still has to become
-        // an ApiErrorBody: the fallback uses the same code/title/detail shape the gateway
-        // sends, so `err.code` is always a string to branch on rather than undefined.
-        const errorBody = (await response
-          .json()
-          .catch(
-            (): ApiErrorBody => ({ code: 'unknown_error', detail: `HTTP ${response.status}` }),
-          )) as ApiErrorBody
+        // A body that is not JSON (a proxy's HTML 502, an empty 503) still becomes a
+        // Rail0ApiError with a code to branch on: see its constructor.
+        const errorBody: unknown = await response.json().catch(() => undefined)
         release()
         const retryAfter = retryAfterSeconds(response)
         const apiError = new Rail0ApiError(response.status, errorBody, retryAfter)
@@ -355,14 +495,14 @@ export class HttpClient {
           response.status === 429 &&
           this.retryOn429 &&
           attempt < maxAttempts &&
-          this.signal?.aborted !== true
-        this.logger?.({
+          signal?.aborted !== true
+        this.log({
           method,
           url,
           requestBody: body,
           status: response.status,
           durationMs: Date.now() - start,
-          responseBody: errorBody,
+          ...(errorBody !== undefined ? { responseBody: errorBody } : {}),
           error: apiError,
           ...(trackAttempts ? { attempt, willRetry } : {}),
         })
@@ -390,8 +530,8 @@ export class HttpClient {
       } catch (err) {
         release()
         // The gateway has already ACTED on this request, so only a read is asked again.
-        const willRetry = method === 'GET' && attempt < maxAttempts && this.signal?.aborted !== true
-        this.logger?.({
+        const willRetry = method === 'GET' && attempt < maxAttempts && signal?.aborted !== true
+        this.log({
           method,
           url,
           requestBody: body,
@@ -404,17 +544,32 @@ export class HttpClient {
         throw err
       }
       release()
-      const data = (text ? JSON.parse(text) : undefined) as T
-      this.logger?.({
+      let data: unknown
+      let problem: string | undefined
+      try {
+        data = text ? JSON.parse(text) : undefined
+        problem = mismatch(data, expected)
+      } catch {
+        // The parser's own message is dropped: it quotes the body.
+        problem = 'the body is not JSON'
+      }
+      // Never retried, a read included: the gateway answered, and would answer the same.
+      const error =
+        problem === undefined
+          ? undefined
+          : new UnexpectedResponseError(response.status, method, path, problem)
+      this.log({
         method,
         url,
         requestBody: body,
         status: response.status,
         durationMs: Date.now() - start,
         responseBody: data,
-        ...(trackAttempts ? { attempt } : {}),
+        ...(error ? { error } : {}),
+        ...(trackAttempts ? { attempt, ...(error ? { willRetry: false } : {}) } : {}),
       })
-      return { data, headers: response.headers }
+      if (error) throw error
+      return { data: data as T, headers: response.headers }
     }
 
     // maxAttempts >= 1, so the loop always executes at least once and either

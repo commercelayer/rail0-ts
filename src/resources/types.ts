@@ -789,7 +789,15 @@ export interface AssetBalance {
   decimals?: number
   raw?: string
   amount?: string
+  /** What a payout in this token keeps back for gas: on every ERC-20 line, null on the native balance. */
+  payout?: BalancePayout | null
 }
+/**
+ * The gas side of a payout in one token: whether the chain's gas IS this token
+ * (`native_gas`, as Arc's USDC) and the allowance then kept back, in base units. The
+ * allowance is null when the fee could not be read.
+ */
+export type BalancePayout = components['schemas']['BalancePayout']
 export interface BalanceError {
   code?: 'rpc_unavailable' | 'rpc_error' | 'timeout' | 'error'
   message?: string
@@ -835,7 +843,12 @@ export interface WebhookWithSecret extends Webhook {
 export interface EventCallback {
   id?: string
   webhook_id?: string
-  payment_id?: string
+  /** The event this attempt delivered: the id in the payload and in GET /events. Null on old deliveries. */
+  event_id?: string | null
+  /** What the delivery is about: exactly one of `payment_id`, `payout_id` and `payout_destination_id` is set. */
+  payment_id?: string | null
+  payout_id?: string | null
+  payout_destination_id?: string | null
   topic?: string
   callback_url?: string
   response_code?: string | null
@@ -1053,6 +1066,32 @@ export interface AnalyticsRow {
   /** `operation` rows only: how often the operation RAN. Not the same as `orders` — a
    *  partial capture runs several times on one order. Null on every other dimension. */
   transactions?: number | null
+}
+
+// ── Onboarding ───────────────────────────────────────────────────────
+/** The body of `auth.signup` (POST /signup). */
+export interface SignupRequest {
+  /** The account's name, 1–100 characters, unique among accounts. */
+  name: string
+  /** One bare address; the link to finish the sign-up is sent here. */
+  email: string
+  /** The merchant's own wallet: the claim must be signed by it. */
+  address: Address
+}
+/** The one answer of a sign-up, whether or not the email is already registered. */
+export interface SignupResponse {
+  /** `check_your_email`. */
+  status: string
+}
+/** The body of `auth.claim` (POST /claim). */
+export interface ClaimRequest {
+  /** The token of the emailed link: what follows the `#`. */
+  token: string
+  /** EIP-4361 message by the request's wallet, carrying `CLAIM_STATEMENT`. */
+  message: string
+  signature: string
+  /** The version of the terms the merchant accepted. */
+  terms_version: string
 }
 
 // ── Pagination ───────────────────────────────────────────────────────

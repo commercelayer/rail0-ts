@@ -16,7 +16,7 @@ export class ChainsResource {
 
   /** List active blockchains supported by RAIL0, optionally filtered. */
   list(params?: ListChainsParams): Promise<Blockchain[]> {
-    return this.http.get(`/blockchains${buildQuery(params)}`)
+    return this.http.get(`/blockchains${buildQuery(params)}`, 'list')
   }
 }
 

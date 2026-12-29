@@ -32,10 +32,10 @@ try {
   await merchant.auth.login(MERCHANT_KEY, DOMAIN)
 
   const created = await buyer.payments.create({
-    chain_id: 8453,
+    chain_id: 5042, // Arc; Arc Testnet is 5042002
     mode: 'charge',
     amount: '25.00', // human decimal — the gateway converts to base units
-    token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    token: '0x3600000000000000000000000000000000000000', // USDC on Arc
     payer: addressFromPrivateKey(BUYER_KEY),
     payee: addressFromPrivateKey(MERCHANT_KEY),
   })
@@ -54,6 +54,11 @@ try {
     }),
   })
   console.log('Charge submitted:', tx.status)
+
+  // The submit only queues the broadcast. Settled is not success, so check the status.
+  const charged = await merchant.payments.waitUntilSettled(id)
+  if (charged.status !== 'charged') throw new Error(`not charged: ${charged.last_error_code}`)
+  console.log('Charged')
 } catch (err) {
   if (err instanceof Rail0ApiError) console.error(`[${err.code}] ${err.message}`)
   throw err

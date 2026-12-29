@@ -54,23 +54,23 @@ export class WebhooksResource {
 
   /** Register a webhook. The response includes the shared_secret — shown only here and on rotateSecret. */
   create(params: CreateWebhookRequest): Promise<WebhookWithSecret> {
-    return this.http.post('/webhooks', params)
+    return this.http.post('/webhooks', params, 'id')
   }
 
   get(id: string): Promise<Webhook> {
-    return this.http.get(path`/webhooks/${id}`)
+    return this.http.get(path`/webhooks/${id}`, 'id')
   }
 
   update(id: string, params: UpdateWebhookRequest): Promise<Webhook> {
-    return this.http.patch(path`/webhooks/${id}`, params)
+    return this.http.patch(path`/webhooks/${id}`, params, 'id')
   }
 
   enable(id: string): Promise<Webhook> {
-    return this.http.put(path`/webhooks/${id}/enable`)
+    return this.http.put(path`/webhooks/${id}/enable`, undefined, 'id')
   }
 
   disable(id: string): Promise<Webhook> {
-    return this.http.put(path`/webhooks/${id}/disable`)
+    return this.http.put(path`/webhooks/${id}/disable`, undefined, 'id')
   }
 
   /**
@@ -84,12 +84,12 @@ export class WebhooksResource {
    * never honoured past the window, and a second rotation inside it drops the oldest key.
    */
   rotateSecret(id: string): Promise<WebhookWithSecret> {
-    return this.http.put(path`/webhooks/${id}/rotate_secret`)
+    return this.http.put(path`/webhooks/${id}/rotate_secret`, undefined, 'id')
   }
 
   /** Reset the delivery circuit breaker and re-enable the webhook. */
   resetCircuit(id: string): Promise<Webhook> {
-    return this.http.put(path`/webhooks/${id}/reset_circuit`)
+    return this.http.put(path`/webhooks/${id}/reset_circuit`, undefined, 'id')
   }
 
   /**
@@ -100,7 +100,7 @@ export class WebhooksResource {
    * Resolves whether or not the endpoint accepted it — read `delivered`.
    */
   test(id: string): Promise<WebhookTestResult> {
-    return this.http.post(path`/webhooks/${id}/test`, {})
+    return this.http.post(path`/webhooks/${id}/test`, {}, 'object')
   }
 
   /** List delivery attempts for a webhook. */
@@ -131,11 +131,15 @@ export class WebhooksResource {
    *   deliveries cannot be replayed either.
    */
   redeliver(id: string, callbackId: string): Promise<{ status: 'queued' }> {
-    return this.http.post(path`/webhooks/${id}/event_callbacks/${callbackId}/redeliver`, {})
+    return this.http.post(
+      path`/webhooks/${id}/event_callbacks/${callbackId}/redeliver`,
+      {},
+      'object',
+    )
   }
 
   delete(id: string): Promise<void> {
-    return this.http.delete(path`/webhooks/${id}`)
+    return this.http.delete(path`/webhooks/${id}`, 'nothing')
   }
 }
 

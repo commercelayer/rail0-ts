@@ -1,5 +1,6 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
+import { privateKeyBytes } from './core/private-key.js'
 import type { Address, Bytes32, PaymentConfig, SigningPayload } from './resources/types.js'
 import {
   type PayoutTxExpectation,
@@ -230,7 +231,7 @@ function doSign(
   },
   typeHash: Uint8Array = TRANSFER_TYPEHASH,
 ): Eip3009Signature {
-  const keyBytes = privateKey instanceof Uint8Array ? privateKey : hexToBytes(privateKey)
+  const keyBytes = privateKeyBytes(privateKey)
   const digest = buildDigest(domain, transfer, typeHash)
   // 'recovered' format: [recovery(1), r(32), s(32)] = 65 bytes
   // prehash: false because digest is already keccak256
@@ -745,7 +746,7 @@ function signEip1559(
   ]
   const digest = keccak_256(concat(new Uint8Array([0x02]), rlpEncode(fields)))
 
-  const keyBytes = privateKey instanceof Uint8Array ? privateKey : hexToBytes(privateKey)
+  const keyBytes = privateKeyBytes(privateKey)
   const sig = secp256k1.sign(digest, keyBytes, { format: 'recovered', lowS: true, prehash: false })
   const yParity = sig.at(0) ?? 0
   const r = stripLeadingZeros(sig.slice(1, 33))

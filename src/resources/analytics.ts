@@ -49,7 +49,7 @@ export class AnalyticsResource {
 
   /** Headline KPIs: order counts, by-status counts, refund/dispute/failed rates, per-(token, chain) volume, and per-chain gas (also sliced by status and by operation). */
   summary(filters?: AnalyticsFilters): Promise<AnalyticsSummary> {
-    return this.http.get(`/analytics/summary${buildQuery(filters)}`)
+    return this.http.get(`/analytics/summary${buildQuery(filters)}`, 'object')
   }
 
   /** Order count per time bucket (oldest first); single-token volume only when both token and chain are filtered. */
@@ -59,6 +59,7 @@ export class AnalyticsResource {
   ): Promise<AnalyticsBucket[]> {
     return this.http.get(
       `/analytics/timeseries${buildQuery({ ...filters, interval: options?.interval })}`,
+      'list',
     )
   }
 
@@ -67,7 +68,10 @@ export class AnalyticsResource {
     filters: AnalyticsFilters | undefined,
     options: { by: AnalyticsDimension },
   ): Promise<AnalyticsRow[]> {
-    return this.http.get(`/analytics/breakdown${buildQuery({ ...filters, by: options.by })}`)
+    return this.http.get(
+      `/analytics/breakdown${buildQuery({ ...filters, by: options.by })}`,
+      'list',
+    )
   }
 }
 

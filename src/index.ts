@@ -5,9 +5,17 @@ export { Rail0Client } from './client.js'
 export type { ThrottleDelayArgs } from './core/backoff.js'
 export { throttleDelayMs } from './core/backoff.js'
 // ── Errors & logging ─────────────────────────────────────────────────
-export { describeError, PayoutSubmitError, Rail0ApiError } from './core/error.js'
+export {
+  describeError,
+  PayoutSubmitError,
+  Rail0ApiError,
+  RedirectRefusedError,
+  UnexpectedResponseError,
+  WaitTimeoutError,
+} from './core/error.js'
 export type { LogEntry, Logger } from './core/http.js'
 export { debugLogger } from './core/http.js'
+export type { WaitOptions } from './core/wait.js'
 // ── Dispute-reason dictionary (build-time constants) ─────────────────
 export type { DisputeReasonEntry } from './dispute-reasons.js'
 export {
@@ -30,6 +38,7 @@ export {
   AuthResource,
   addressFromPrivateKey,
   buildSiweMessage,
+  CLAIM_STATEMENT,
   checksumAddress,
   LOGIN_STATEMENT,
   personalSign,
@@ -79,12 +88,14 @@ export type {
   ApiErrorBody,
   AssetBalance,
   BalanceError,
+  BalancePayout,
   Blockchain,
   BlockchainSettlement,
   Bytes32,
   ChainBalance,
   ChainContract,
   CircuitState,
+  ClaimRequest,
   // Request bodies
   CreatePaymentRequest,
   CreatePayoutDestinationRequest,
@@ -137,6 +148,8 @@ export type {
   RefundReason,
   Session,
   SigningPayload,
+  SignupRequest,
+  SignupResponse,
   StoredTransactionOperation,
   SubmitTransactionRequest,
   Token,

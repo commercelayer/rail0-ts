@@ -223,26 +223,28 @@ describe('verifyUnsignedTransaction', () => {
     )
   })
 
-  it('skips the comparisons the payment record cannot support, but never the value or `to`', () => {
-    const sparse = { payment: { rail0_contract: RAIL0_CONTRACT }, operation: 'void' }
-    expect(() => verifyUnsignedTransaction(unsigned(), sparse)).not.toThrow()
-    expect(() => verifyUnsignedTransaction(unsigned({ value: 1 }), sparse)).toThrow(
-      /attaches native currency/,
-    )
-    // No usable rail0_id: nothing to assert rather than a false alarm.
-    for (const rail0_id of ['', '0x', 'not-an-id', '0xabc', null]) {
-      expect(() =>
-        verifyUnsignedTransaction(unsigned(), {
-          payment: { rail0_id, rail0_contract: RAIL0_CONTRACT },
-          operation: 'void',
-        }),
-      ).not.toThrow()
+  it('refuses a payment record that cannot back a comparison', () => {
+    const check = (changes: object) => () =>
+      verifyUnsignedTransaction(unsigned(), {
+        payment: { ...payment, ...changes },
+        operation: 'void',
+      })
+    expect(check({})).not.toThrow()
+    for (const chain_id of [undefined, null, 0]) {
+      expect(check({ chain_id })).toThrow(/without the payment's chain_id/)
     }
-    // …but the recipient is never skipped: without the contract there is nothing to hold
-    // `to` to, so the check refuses.
-    expect(() => verifyUnsignedTransaction(unsigned(), { payment: {}, operation: 'void' })).toThrow(
-      /without the payment's rail0_contract/,
-    )
+    for (const rail0_id of [
+      undefined,
+      null,
+      '',
+      '0x',
+      'not-an-id',
+      '0xabc',
+      `0x${'zz'.repeat(32)}`,
+    ]) {
+      expect(check({ rail0_id })).toThrow(/without the payment's rail0_id/)
+    }
+    expect(check({ rail0_contract: null })).toThrow(/without the payment's rail0_contract/)
   })
 
   // S1: a missing / "" / null `to` used to skip the comparison, and the signer then
@@ -675,5 +677,54 @@ describe('signSigningPayload / signPayment / signRefund with an expectation', ()
     expect(() => signSigningPayload(PRIVATE_KEY, null, payloadExpect)).toThrow(
       /signing payload is missing/,
     )
+  })
+})
+
+describe('maxFeeWei', () => {
+  // 200000 gas x 2 gwei
+  const FEE = 400_000_000_000_000n
+  const sign = (maxFeeWei: unknown, overrides: Record<string, unknown> = {}) =>
+    signTransaction(unsigned(overrides), PRIVATE_KEY, {
+      ...expect_('void'),
+      maxFeeWei: maxFeeWei as bigint,
+    })
+
+  it('signs up to the limit, as a bigint or a string', () => {
+    expect(sign(FEE)).toBe(sign(undefined))
+    expect(sign(String(FEE))).toBe(sign(undefined))
+  })
+
+  it('refuses above it, naming both figures', () => {
+    expect(() => sign(FEE - 1n)).toThrow(
+      `refusing to sign: the network fee could reach ${FEE} wei, above your limit of ${FEE - 1n}`,
+    )
+  })
+
+  it('multiplies as integers, past 2^53', () => {
+    const tx = { gas_limit: '3', max_fee_per_gas: '9007199254740993' }
+    expect(() => sign('27021597764222979', tx)).not.toThrow()
+    expect(() => sign('27021597764222978', tx)).toThrow(/could reach 27021597764222979 wei/)
+  })
+
+  it.each([
+    [{ gas_limit: undefined }, 'gas_limit'],
+    [{ gas_limit: null }, 'gas_limit'],
+    [{ gas_limit: '' }, 'gas_limit'],
+    [{ max_fee_per_gas: undefined }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: 'cheap' }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: -1 }, 'max_fee_per_gas'],
+    [{ max_fee_per_gas: 1.5 }, 'max_fee_per_gas'],
+  ])('refuses %j: the fee cannot be computed', (overrides, field) => {
+    expect(() => sign(FEE, overrides)).toThrow(
+      new RegExp(`^refusing to sign: cannot check the network fee .* ${field} is missing`),
+    )
+  })
+
+  it.each(['', '0.05', '-1', null])('refuses a limit of %j', (limit) => {
+    expect(() => sign(limit)).toThrow(/^refusing to sign: maxFeeWei/)
+  })
+
+  it('checks nothing when no limit is given', () => {
+    expect(() => sign(undefined, { max_fee_per_gas: 10 ** 15 })).not.toThrow()
   })
 })

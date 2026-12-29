@@ -1,5 +1,6 @@
 // GENERATED — DO NOT EDIT. Run `pnpm generate` to regenerate.
 import type { HttpClient } from '../core/http.js'
+import { followCursor } from '../core/paginate.js'
 import type { Event, PaginatedResponse, WebhookTopic } from './types.js'
 
 export interface ListEventsParams {
@@ -37,6 +38,18 @@ export class EventsResource {
 
   list(params?: ListEventsParams): Promise<PaginatedResponse<Event>> {
     return this.http.getPaginated(`/events${buildQuery(params)}`)
+  }
+
+  /**
+   * Every event after `after` (or from `since`, or the oldest kept), oldest first, until
+   * caught up: an async iterator that fetches pages as the loop asks for them, 100 events
+   * at a time unless `per_page` says otherwise. It ends when nothing more is waiting; keep
+   * the last `id` handled and pass it as `after` the next time.
+   */
+  listAll(params: ListEventsParams = {}): AsyncGenerator<Event, void, undefined> {
+    // Unlike the other lists, an empty `after` is refused here: absent is how to start.
+    const { after, ...filters } = params
+    return followCursor((p) => this.list(p), { per_page: 100, ...filters }, after || undefined)
   }
 }
 
