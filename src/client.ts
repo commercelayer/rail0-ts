@@ -34,7 +34,7 @@ export class Rail0Client {
   readonly health: HealthResource
 
   constructor(options: Rail0ClientOptions) {
-    this.http = new HttpClient(options)
+    this.http = options instanceof HttpClient ? options : new HttpClient(options)
     this.auth = new AuthResource(this.http)
     this.chains = new ChainsResource(this.http)
     this.tokens = new TokensResource(this.http)
@@ -49,6 +49,25 @@ export class Rail0Client {
     this.payouts = new PayoutsResource(this.http)
     this.analytics = new AnalyticsResource(this.http)
     this.health = new HealthResource(this.http)
+  }
+
+  /**
+   * This client with one more way to cancel: every call made through the returned client, and
+   * its waits, reject with `signal`'s reason once it aborts. Cancels one call or a group of
+   * them, beside the client's own `signal`.
+   *
+   * ```ts
+   * const controller = new AbortController()
+   * const page = client.withSignal(controller.signal).payments.list()
+   * controller.abort() // the user left the page
+   * ```
+   *
+   * The session is the same one: a login, a logout or `setAuthToken` on either holds for both.
+   * A cancelled write may have been carried out all the same: read the resource back.
+   */
+  withSignal(signal: AbortSignal): Rail0Client {
+    // The constructor takes a ready HttpClient too; only this method passes one.
+    return new Rail0Client(this.http.withSignal(signal) as unknown as Rail0ClientOptions)
   }
 
   /**

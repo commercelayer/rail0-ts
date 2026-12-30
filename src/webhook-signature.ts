@@ -41,8 +41,8 @@ export const WEBHOOK_TIMESTAMP_HEADER = 'X-Rail0-Timestamp'
 export const WEBHOOK_SIGNATURE_HEADER = 'X-Rail0-Signature'
 /**
  * Present only inside the grace window after a secret rotation: the digest under the
- * replaced secret. Verify against it when `WEBHOOK_SIGNATURE_HEADER` fails under the
- * secret you have deployed — it is the old key signing, never honoured past the window.
+ * replaced secret. Pass it as `previousSignature`, so an endpoint that still holds that
+ * secret keeps accepting deliveries until you deploy the new one.
  */
 export const WEBHOOK_SIGNATURE_PREVIOUS_HEADER = 'X-Rail0-Signature-Previous'
 
@@ -63,6 +63,11 @@ export interface VerifyWebhookOptions {
   body: string
   /** The `X-Rail0-Signature` header, verbatim. */
   signature: string | null | undefined
+  /**
+   * The `X-Rail0-Signature-Previous` header, verbatim. A delivery passes when EITHER
+   * signature is `secret`'s, so a rotation needs no change in the handler.
+   */
+  previousSignature?: string | null | undefined
   /** The `X-Rail0-Timestamp` header, verbatim. */
   timestamp: string | number | null | undefined
   /** The webhook's `shared_secret`, as issued by create/rotateSecret. */
@@ -82,12 +87,14 @@ export interface VerifyWebhookOptions {
  * handler's only correct response to all of them is 401.
  */
 export function verifyWebhookSignature(options: VerifyWebhookOptions): boolean {
-  const { body, signature, timestamp, secret } = options
+  const { body, timestamp, secret } = options
+  const signatures = [options.signature, options.previousSignature].filter(Boolean)
   const tolerance = options.tolerance ?? WEBHOOK_TOLERANCE_SECONDS
 
   // A blank secret makes the digest trivially forgeable — anyone can compute
   // HMAC("", …) — so it fails rather than failing open.
-  if (typeof body !== 'string' || !secret || !signature || timestamp == null) return false
+  if (typeof body !== 'string' || !secret || signatures.length === 0 || timestamp == null)
+    return false
 
   const seconds = Number.parseInt(String(timestamp).trim(), 10)
   if (!Number.isFinite(seconds)) return false
@@ -97,7 +104,7 @@ export function verifyWebhookSignature(options: VerifyWebhookOptions): boolean {
   // The timestamp is hashed exactly as it arrived on the wire: the gateway keyed the
   // digest with that same string, so a normalized copy would not match.
   const expected = expectedWebhookSignature(body, String(timestamp), secret)
-  return timingSafeEqualHex(String(signature).trim(), expected)
+  return signatures.some((given) => timingSafeEqualHex(String(given).trim(), expected))
 }
 
 /**

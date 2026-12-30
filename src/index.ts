@@ -26,6 +26,20 @@ export {
   NO_DISPUTE_REASON,
   UNRECOGNISED_DISPUTE_REASON,
 } from './dispute-reasons.js'
+// ── Signing with a key held elsewhere ────────────────────────────────
+export type {
+  DigestSigner,
+  Eip1193Provider,
+  RawSignature,
+  Signer,
+  WalletSigner,
+} from './external-signer.js'
+export {
+  browserWalletSigner,
+  signPayoutTransactionWith,
+  signSigningPayloadWith,
+  signTransactionWith,
+} from './external-signer.js'
 export { AccountsResource } from './resources/accounts.js'
 export type {
   AnalyticsDimension,
