@@ -4,6 +4,7 @@ import type { HttpClient } from '../core/http.js'
 import { followCursor } from '../core/paginate.js'
 import { path } from '../core/path.js'
 import { type WaitOptions, waitUntilSettled } from '../core/wait.js'
+import { type DigestSigner, signPayoutTransactionWith } from '../external-signer.js'
 import { signPayoutTransaction } from '../signing.js'
 import type { PayoutTxExpectation } from '../tx-verify.js'
 import type { ListPayoutEventsParams } from './payout_destinations.js'
@@ -162,16 +163,17 @@ export class PayoutsResource {
   }
 
   /**
-   * Verify, sign and submit a prepared payout with a private key — the transfer is held
+   * Verify, sign and submit a prepared payout with a private key, or a `DigestSigner` for a
+   * key held elsewhere (a KMS) — the transfer is held
    * to the payout's decoded intent and to `check` (`signPayoutTransaction`) BEFORE the key
    * touches it; a mismatch rejects with `refusing to sign: …` and nothing is sent.
    */
   async signAndSubmit(
     payout: Payout,
-    privateKey: `0x${string}` | Uint8Array,
+    key: `0x${string}` | Uint8Array | DigestSigner,
     check?: PayoutCheck,
   ): Promise<Payout> {
-    const signed = signPayoutTransaction(payout.unsigned_transaction, privateKey, {
+    const signed = await signTransfer(payout.unsigned_transaction, key, {
       ...check,
       payout,
     })
@@ -191,7 +193,7 @@ export class PayoutsResource {
    */
   async prepareAndSubmit(
     params: PreparePayoutRequest,
-    privateKey: `0x${string}` | Uint8Array,
+    key: `0x${string}` | Uint8Array | DigestSigner,
     check?: PayoutCheck,
   ): Promise<Payout> {
     const payout = await this.prepare(params)
@@ -207,7 +209,7 @@ export class PayoutsResource {
       )
     }
     const amount = 'amount' in params ? params.amount : undefined
-    const signed = signPayoutTransaction(payout.unsigned_transaction, privateKey, {
+    const signed = await signTransfer(payout.unsigned_transaction, key, {
       ...check,
       ...(amount !== undefined ? { amount } : {}),
       payout,
@@ -219,6 +221,17 @@ export class PayoutsResource {
       throw new PayoutSubmitError(payout.id, err)
     }
   }
+}
+
+/** The checked payout signer for either kind of key. */
+function signTransfer(
+  unsignedTransaction: string | null | undefined,
+  key: `0x${string}` | Uint8Array | DigestSigner,
+  expectation: PayoutTxExpectation,
+): string | Promise<string> {
+  return typeof key === 'string' || key instanceof Uint8Array
+    ? signPayoutTransaction(unsignedTransaction, key, expectation)
+    : signPayoutTransactionWith(unsignedTransaction, key, expectation)
 }
 
 /**

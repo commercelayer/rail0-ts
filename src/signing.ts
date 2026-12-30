@@ -232,10 +232,16 @@ function doSign(
   typeHash: Uint8Array = TRANSFER_TYPEHASH,
 ): Eip3009Signature {
   const keyBytes = privateKeyBytes(privateKey)
-  const digest = buildDigest(domain, transfer, typeHash)
-  // 'recovered' format: [recovery(1), r(32), s(32)] = 65 bytes
-  // prehash: false because digest is already keccak256
-  const sig = secp256k1.sign(digest, keyBytes, { format: 'recovered', lowS: true, prehash: false })
+  return toEip3009Signature(signDigest(buildDigest(domain, transfer, typeHash), keyBytes))
+}
+
+/** `[recovery(1), r(32), s(32)]` over an already hashed digest. */
+function signDigest(digest: Uint8Array, keyBytes: Uint8Array): Uint8Array {
+  return secp256k1.sign(digest, keyBytes, { format: 'recovered', lowS: true, prehash: false })
+}
+
+/** Internal: `[recovery, r, s]` as the `{ v, r, s }` the public signers return. */
+export function toEip3009Signature(sig: Uint8Array): Eip3009Signature {
   return {
     v: ((sig.at(0) ?? 0) + 27) as 27 | 28,
     r: bytesSliceToHex(sig, 1, 33),
@@ -486,6 +492,11 @@ function signVerbatim(
   privateKey: `0x${string}` | Uint8Array,
   payload: SigningPayload,
 ): Eip3009Signature {
+  return toEip3009Signature(signDigest(signingPayloadDigest(payload), privateKeyBytes(privateKey)))
+}
+
+/** Internal: the EIP-712 digest of a gateway payload, under its own `primaryType`. */
+export function signingPayloadDigest(payload: SigningPayload): Uint8Array {
   let typeHash: Uint8Array
   switch (payload.primaryType) {
     case 'TransferWithAuthorization':
@@ -500,8 +511,7 @@ function signVerbatim(
       )
   }
   const { message, domain } = payload
-  return doSign(
-    privateKey,
+  return buildDigest(
     domain as TokenDomain,
     {
       from: message.from as Address,
@@ -718,6 +728,18 @@ function signEip1559(
   unsignedTransaction: string,
   privateKey: `0x${string}` | Uint8Array,
 ): `0x${string}` {
+  const { digest, assemble } = prepareEip1559(unsignedTransaction)
+  return assemble(signDigest(digest, privateKeyBytes(privateKey)))
+}
+
+/**
+ * Internal: the digest of an unsigned transaction, and how to put its signature
+ * (`[recovery, r, s]`) back into the raw signed transaction.
+ */
+export function prepareEip1559(unsignedTransaction: string): {
+  digest: Uint8Array
+  assemble: (sig: Uint8Array) => `0x${string}`
+} {
   const tx = JSON.parse(unsignedTransaction)
   const int = (v: unknown): Uint8Array => toMinimalBytes(BigInt(String(v ?? 0)))
   // Never an empty recipient, with or without an expectation (rail0-go refuses it too):
@@ -746,15 +768,11 @@ function signEip1559(
   ]
   const digest = keccak_256(concat(new Uint8Array([0x02]), rlpEncode(fields)))
 
-  const keyBytes = privateKeyBytes(privateKey)
-  const sig = secp256k1.sign(digest, keyBytes, { format: 'recovered', lowS: true, prehash: false })
-  const yParity = sig.at(0) ?? 0
-  const r = stripLeadingZeros(sig.slice(1, 33))
-  const s = stripLeadingZeros(sig.slice(33, 65))
-
-  const signed = concat(
-    new Uint8Array([0x02]),
-    rlpEncode([...fields, toMinimalBytes(BigInt(yParity)), r, s]),
-  )
-  return bytesToHex(signed)
+  const assemble = (sig: Uint8Array): `0x${string}` => {
+    const yParity = toMinimalBytes(BigInt(sig.at(0) ?? 0))
+    const r = stripLeadingZeros(sig.slice(1, 33))
+    const s = stripLeadingZeros(sig.slice(33, 65))
+    return bytesToHex(concat(new Uint8Array([0x02]), rlpEncode([...fields, yParity, r, s])))
+  }
+  return { digest, assemble }
 }

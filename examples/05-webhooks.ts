@@ -55,6 +55,7 @@ try {
   const authentic = verifyWebhookSignature({
     body: '{"id":"evt_1","topic":"payments.captured"}', // await request.text()
     signature: '<X-Rail0-Signature>',
+    previousSignature: '<X-Rail0-Signature-Previous>', // sent for a while after a rotation
     timestamp: '<X-Rail0-Timestamp>',
     secret: created.shared_secret as string,
   })

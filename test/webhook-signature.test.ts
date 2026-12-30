@@ -164,3 +164,37 @@ describe('secret rotation grace window', () => {
     ).toBe(true)
   })
 })
+
+describe('previousSignature', () => {
+  const oldSecret = 'whsec_old'
+  const delivery = {
+    body: BODY,
+    timestamp: NOW,
+    nowSeconds: NOW,
+    signature: sign(BODY, NOW),
+    previousSignature: sign(BODY, NOW, oldSecret),
+  }
+
+  it('accepts a delivery under either the new or the replaced secret, in one call', () => {
+    expect(verifyWebhookSignature({ ...delivery, secret: SECRET })).toBe(true)
+    expect(verifyWebhookSignature({ ...delivery, secret: oldSecret })).toBe(true)
+    expect(verifyWebhookSignature({ ...delivery, secret: 'whsec_other' })).toBe(false)
+  })
+
+  it('changes nothing when the header is absent, and keeps the clock check', () => {
+    expect(
+      verifyWebhookSignature({ ...delivery, previousSignature: null, secret: oldSecret }),
+    ).toBe(false)
+    expect(verifyWebhookSignature({ ...delivery, secret: oldSecret, nowSeconds: NOW + 301 })).toBe(
+      false,
+    )
+    expect(
+      verifyWebhookSignature({
+        ...delivery,
+        signature: undefined,
+        previousSignature: '',
+        secret: SECRET,
+      }),
+    ).toBe(false)
+  })
+})

@@ -285,6 +285,15 @@ export class HttpClient {
     if (token) this.headers.Authorization = `Bearer ${token}`
   }
 
+  /**
+   * A client whose requests `signal` cancels too. It SHARES this one's headers, so a session
+   * opened or closed on either is the other's as well.
+   */
+  withSignal(signal: AbortSignal): HttpClient {
+    const copy: HttpClient = Object.create(HttpClient.prototype)
+    return Object.assign(copy, this, { signal: this.cancelledBy(signal) })
+  }
+
   /** Wait `ms`; the client's signal, or `signal`, cancels it. */
   wait(ms: number, signal?: AbortSignal): Promise<void> {
     return sleep(ms, this.cancelledBy(signal))
