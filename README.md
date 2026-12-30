@@ -17,6 +17,22 @@ npm install @commercelayer/rail0-sdk
 pnpm add @commercelayer/rail0-sdk
 ```
 
+## Gateways and API reference
+
+| Gateway | Base URL | Network |
+| --- | --- | --- |
+| Test | `https://api.stg.rail0.xyz` | Arc Testnet (`5042002`), test funds only. Its data may be reset |
+| Production | `https://api.rail0.xyz` | Arc (`5042`). **Not open yet**: the address does not answer |
+
+The examples below use the production address. To run them today, use the test one, for the
+base URL and for the sign-in `domain` (`api.stg.rail0.xyz`), with chain id `5042002`; USDC has
+the same address on both networks. Test USDC, which also pays the network fees on Arc, comes
+from [Circle's faucet](https://faucet.circle.com).
+
+Every gateway publishes its full API reference, an OpenAPI 3 schema with all the routes, fields
+and error codes, at `/openapi.json`
+([test gateway](https://api.stg.rail0.xyz/openapi.json)): open it in any OpenAPI viewer.
+
 ## Quick start
 
 Every `/payments` route requires a SIWE session, and each role acts from its own: the
@@ -123,6 +139,10 @@ All client-side, over `@noble` (no ethers/viem).
 | `signPayment(key, paymentDetail, { payment, amount? })` | Payer signs the EIP-3009 payload from `create()` (authorize or charge) — `signSigningPayload` on `.signing_payload`. The two-argument form is **deprecated** |
 | `signRefund(key, transaction, { payment, amount })` | Payee signs the refund payload from `refundPrepare` phase-1 — `signSigningPayload` on `.signing_payload`. The two-argument form is **deprecated** |
 | `verifySigningPayload(payload, { payment, amount? }, signer?)` | The authorization pre-sign check on its own (for a signer that is not a local key — run it before handing the payload to a browser wallet's `eth_signTypedData_v4`) |
+| `signSigningPayloadWith(signer, payload, { payment, amount? })` | `signSigningPayload` with a key held elsewhere (see [Keys held elsewhere](#keys-held-elsewhere-kms-browser-and-hardware-wallets)) |
+| `signTransactionWith(unsignedJson, signer, { payment, operation, amount?, maxFeeWei? })` | `signTransaction` with a KMS key |
+| `signPayoutTransactionWith(unsignedJson, signer, { payout, … })` | `signPayoutTransaction` with a KMS key |
+| `browserWalletSigner(provider, address)` | The signer of a browser wallet (an EIP-1193 provider) |
 | `packSignature(sig)` | Turn a `{ v, r, s }` into the `0x` r‖s‖v hex every `signature` field expects |
 | `signTransaction(unsignedJson, key, { payment, operation, amount?, maxFeeWei? })` | Verify, then sign an unsigned EIP-1559 tx from any prepare step → raw hex for submit. The two-argument form signs blindly and is **deprecated** |
 | `verifyUnsignedTransaction(unsignedJson, { payment, operation, amount?, maxFeeWei? }, signer?)` | The pre-sign check on its own (for a signer that is not a local key — a KMS, a hardware wallet) |
@@ -136,6 +156,61 @@ All client-side, over `@noble` (no ethers/viem).
 **Private keys.** Every helper that takes one wants exactly 64 hex characters, `0x`
 optional (the signers also take 32 raw bytes). Anything else, a stray newline or a
 mistyped character included, throws without printing the key.
+
+### Keys held elsewhere: KMS, browser and hardware wallets
+
+The private key never has to be in your process. Pass a **signer** instead: `auth.login`,
+`revokeAll`, `claimWithKey`, `proveAddress`, `payouts.signAndSubmit` and `prepareAndSubmit`
+take one in place of the key, and the `…With` helpers are the signing functions for it. Every
+check of the local signers runs first, and what fails is never sent to the signer.
+
+**A KMS, an HSM, a remote signer** signs a 32-byte digest:
+
+```typescript
+import type { DigestSigner } from '@commercelayer/rail0-sdk'
+
+const kms: DigestSigner = {
+  address: '0x…', // the address of the key
+  // The digest is already hashed: sign it as it is (AWS KMS: MessageType 'DIGEST',
+  // ECDSA_SHA_256, on an ECC_SECG_P256K1 key) and return the answer unchanged.
+  signDigest: async (digest) => (await sign(digest)).Signature,
+}
+
+await merchant.auth.login(kms, 'api.rail0.xyz')
+const prep = await merchant.payments.capturePrepare(id, '50.00')
+const raw = await signTransactionWith(prep.unsigned_transaction!, kms, {
+  payment, operation: 'capture', amount: '50.00',
+})
+await merchant.payments.capture(id, { signed_transaction: raw })
+```
+
+DER, `r‖s` and `r‖s‖v` are all accepted, bytes or hex: the recovery id and the low `s` are
+worked out here.
+
+**A browser or hardware wallet** signs messages and typed data, and sends transactions itself:
+
+```typescript
+const [address] = await window.ethereum.request({ method: 'eth_requestAccounts' })
+const wallet = browserWalletSigner(window.ethereum, address)
+
+await buyer.auth.login(wallet, 'api.rail0.xyz')
+const created = await buyer.payments.create({ ...req, amount: '50.00' })
+const sig = await signSigningPayloadWith(wallet, created.signing_payload, {
+  payment: created, amount: '50.00',
+})
+await buyer.payments.sign(created.rail0_id, { signature: packSignature(sig) })
+```
+
+It cannot be passed to `signTransactionWith`: check the transaction with
+`verifyUnsignedTransaction`, send it with `eth_sendTransaction`, then report the hash with
+`payments.submitByHash` (`payouts.submitByHash` for a payout). For any other wallet library
+implement `WalletSigner` (`address`, `signMessage`, `signTypedData`).
+
+Every signature is checked against `address` before it is used, so a wrong key, or a service
+that hashed the digest again, fails here and not at the gateway. Smart-contract wallets
+(ERC-1271) have no key to check against and are not supported.
+
+### What is checked before signing
 
 **What the payload signers verify, and why.** An EIP-3009 authorization is a bearer
 instrument the **token** honours on its own, with no RAIL0 involvement, for up to its
@@ -290,10 +365,25 @@ const client = new Rail0Client({
   retryDelay: 200,                             // ms base, doubles each attempt
   retryOn429: false,                           // retry a rate limit (default false)
   retryAfterCapMs: 60_000,                     // longest Retry-After to honour
-  signal:     controller.signal,               // optional — cancels the request and any wait
+  signal:     controller.signal,               // optional — cancels every request and wait of the client
   logger:     debugLogger,                     // optional — see Logging
 })
 ```
+
+#### Cancelling a call
+
+`client.withSignal(signal)` is the same client, session included, whose calls and waits
+`signal` cancels too. Use it for one call or for a group of them, such as those of a page the
+user may leave:
+
+```typescript
+const controller = new AbortController()
+const payments = client.withSignal(controller.signal).payments.list()
+controller.abort() // `payments` rejects with an AbortError; the client's other calls go on
+```
+
+A cancelled write may have been carried out all the same: read the resource back before
+repeating it.
 
 #### Rate limits
 
@@ -553,6 +643,7 @@ export async function POST(request: Request) {
   const ok = verifyWebhookSignature({
     body,
     signature: request.headers.get(WEBHOOK_SIGNATURE_HEADER),
+    previousSignature: request.headers.get(WEBHOOK_SIGNATURE_PREVIOUS_HEADER), // during a rotation
     timestamp: request.headers.get(WEBHOOK_TIMESTAMP_HEADER),
     secret: process.env.RAIL0_WEBHOOK_SECRET!,
   })
@@ -581,17 +672,9 @@ key for a grace window (`WEBHOOK_SECRET_GRACE`, one hour by default): inside it 
 delivery carries `X-Rail0-Signature` under the new key **and** `X-Rail0-Signature-Previous`
 (`WEBHOOK_SIGNATURE_PREVIOUS_HEADER`) under the old one, so an endpoint verifies with
 whichever key it has deployed and nothing in flight at rotation becomes unverifiable.
-Deploy the new secret at your pace within the window; an endpoint that still holds the old
-one verifies the previous header instead — the old key signs only, and is never honoured
-past the window. A second rotation inside it drops the oldest key.
-
-```ts
-const verify = (signature: string | null) =>
-  verifyWebhookSignature({ body, signature, timestamp, secret: process.env.RAIL0_WEBHOOK_SECRET! })
-const ok =
-  verify(request.headers.get(WEBHOOK_SIGNATURE_HEADER)) ||
-  verify(request.headers.get(WEBHOOK_SIGNATURE_PREVIOUS_HEADER))
-```
+Pass that header as `previousSignature`, as above, and the delivery passes under either:
+deploy the new secret at your pace within the window. The old key signs only, and is never
+honoured past the window. A second rotation inside it drops the oldest key.
 
 ### `client.events` (JWT)
 
@@ -957,7 +1040,7 @@ const deadlineSeconds = p90 == null ? 15 * 60 : Math.max(3 * p90, 60)
 
 ### `client.auth`
 
-`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(privateKeyHex, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(privateKeyHex, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(privateKeyHex, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`) · `signup({ name, email, address })` → `{ status }` · `claimWithKey(privateKeyHex, domain, { token, terms_version }, chainId?)` / `claim({ token, message, signature, terms_version })` → `AuthResponse`.
+`getNonce()` → `{ nonce, expiresAt }` · `verify(message, signature)` → `AuthResponse` (`token`, `address`, `accountId`, `name`, `expiresAt`, and `admin` — true only for an account holding the operator grant; visibility only, every gated route re-checks it) · `login(key, domain, chainId?)` → `AuthResponse` (full SIWE flow; `chainId` defaults to 1 — the gateway also accepts the id of any chain it has active, see `GET /blockchains`; any other value is 422 `siwe_chain_mismatch`) · `logout()` → `{ revoked }` (this TOKEN) · `revoke(token)` → `void` (a token you hold elsewhere) · `revokeAll(key, domain, chainId?)` → `{ revokedAll, cutoffAt }` · `proveAddress(key, domain, chainId?)` → `{ message, signature }` (the wallet-link proof — see `client.wallets`) · `signup({ name, email, address })` → `{ status }` · `claimWithKey(key, domain, { token, terms_version }, chainId?)` / `claim({ token, message, signature, terms_version })` → `AuthResponse`. `key` is a private key in hex or a [signer](#keys-held-elsewhere-kms-browser-and-hardware-wallets).
 
 **`signup` and `claim` open a merchant account.** `signup` asks for one: the gateway emails a link to `email`, and answers `check_your_email` whether or not that email already has an account. The wallet named by `address` then claims it with the token of the link (what follows the `#`): `claimWithKey` signs the proof from its private key; `claim` takes a message you had signed elsewhere, which must carry `CLAIM_STATEMENT`. Any other wallet is refused `422 signer_mismatch`. On success the client holds the new session, as after `login`. Both are sent without the client's own session (with an operator's, `/signup` is an invite, a different operation). A gateway that does not offer sign-up answers `404`.
 
@@ -1197,6 +1280,7 @@ src/
   amounts.ts      toBaseUnits / formatAmount
   stablecoins.ts  static stablecoin registry
   signing.ts      EIP-3009 / EIP-1559 signing helpers
+  external-signer.ts  signing with a KMS or a wallet (DigestSigner, WalletSigner)
   tx-verify.ts    pre-sign verification (payment transactions, authorizations, payout transfers)
   webhook-signature.ts  webhook delivery verification (HMAC + freshness)
   dispute-reasons.ts    dispute-reason dictionary constants (generated from the OpenAPI)

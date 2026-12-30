@@ -2,6 +2,12 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import type { HttpClient } from '../core/http.js'
 import { privateKeyBytes } from '../core/private-key.js'
+import {
+  personalMessageDigest,
+  personalSignWith,
+  type Signer,
+  signerAddressOf,
+} from '../external-signer.js'
 import type { ClaimRequest, SignupRequest, SignupResponse } from './types.js'
 
 // ================================================================
@@ -142,8 +148,11 @@ export function addressFromPrivateKey(privateKeyHex: string): string {
   const privBytes = privateKeyBytes(privateKeyHex)
   const pubUncompressed = secp256k1.getPublicKey(privBytes, false) // 65 bytes: 0x04 || X || Y
   const pubHash = keccak_256(pubUncompressed.slice(1)) // hash of X || Y
-  const addrBytes = pubHash.slice(12) // last 20 bytes
-  const lower = bytesToHex(addrBytes)
+  return withChecksum(bytesToHex(pubHash.slice(12))) // last 20 bytes
+}
+
+/** EIP-55 mixed-case form of 40 lowercase hex characters, `0x` added. */
+function withChecksum(lower: string): string {
   const checkHash = keccak_256(new TextEncoder().encode(lower))
   let checksummed = ''
   for (let i = 0; i < lower.length; i++) {
@@ -172,12 +181,7 @@ export const checksumAddress: (privateKeyHex: string) => string = addressFromPri
  * then sign with secp256k1. Returns 0x-prefixed 65-byte hex (r || s || v, v ∈ {27,28}).
  */
 export function personalSign(privateKeyHex: string, message: string): string {
-  const msgBytes = new TextEncoder().encode(message)
-  const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${msgBytes.length}`)
-  const combined = new Uint8Array(prefix.length + msgBytes.length)
-  combined.set(prefix)
-  combined.set(msgBytes, prefix.length)
-  const digest = keccak_256(combined)
+  const digest = personalMessageDigest(message)
 
   const privBytes = privateKeyBytes(privateKeyHex)
   // format:'recovered' → Uint8Array(65): recovery(1) || r(32) || s(32)
@@ -276,16 +280,16 @@ export class AuthResource {
    * `cutoffAt` is that instant, and the value worth logging: it says exactly which
    * sessions died, which a boolean cannot. Sign in again afterwards.
    *
-   * @param privateKeyHex - 0x-prefixed or raw hex private key of the address
+   * @param key - private key (hex) of the address, or a {@link Signer} for it
    * @param domain - host of the API server, e.g. "api.rail0.xyz"
    * @param chainId - same meaning and default as {@link login}
    */
   async revokeAll(
-    privateKeyHex: string,
+    key: string | Signer,
     domain: string,
     chainId = 1,
   ): Promise<{ revokedAll: boolean; cutoffAt: string }> {
-    const proof = await this.signProof(privateKeyHex, domain, chainId, REVOKE_ALL_STATEMENT)
+    const proof = await this.signProof(key, domain, chainId, REVOKE_ALL_STATEMENT)
     const r = await this.http.post<{ revoked_all: boolean; cutoff_at: string }>(
       '/auth/revoke_all',
       proof,
@@ -357,19 +361,19 @@ export class AuthResource {
    * {@link claim} from a private key, like {@link login}: fetches a nonce, builds and signs
    * the message, and posts it with the link's token.
    *
-   * @param privateKeyHex - private key of the wallet the sign-up named
+   * @param key - private key (hex) of the wallet the sign-up named, or a {@link Signer} for it
    * @param domain - host of the API server, e.g. "api.rail0.xyz"
    * @param link - `token`: what follows the `#` in the emailed link; `terms_version`: the
    *   version of the terms the merchant accepted
    * @param chainId - same meaning and default as {@link login}
    */
   async claimWithKey(
-    privateKeyHex: string,
+    key: string | Signer,
     domain: string,
     link: Pick<ClaimRequest, 'token' | 'terms_version'>,
     chainId = 1,
   ): Promise<AuthResponse> {
-    const proof = await this.signProof(privateKeyHex, domain, chainId, CLAIM_STATEMENT)
+    const proof = await this.signProof(key, domain, chainId, CLAIM_STATEMENT)
     return this.claim({ ...proof, token: link.token, terms_version: link.terms_version })
   }
 
@@ -383,24 +387,20 @@ export class AuthResource {
    * Like {@link verify} (which it ends with), it installs the token on this client, so
    * `client.setAuthToken(token)` afterwards is no longer needed — harmless if kept.
    *
-   * @param privateKeyHex - 0x-prefixed or raw hex private key (32 bytes)
+   * @param key - 0x-prefixed or raw hex private key (32 bytes), or a {@link Signer} for a key
+   *   held elsewhere (a KMS, a browser wallet)
    * @param domain - host of the API server, e.g. "api.rail0.xyz"
    * @param chainId - chain id embedded in the SIWE message (default 1). The gateway
    *   accepts 1 or the id of any chain it has active (`GET /blockchains`); anything
    *   else is refused with 422 `siwe_chain_mismatch`.
    */
-  async login(privateKeyHex: string, domain: string, chainId = 1): Promise<AuthResponse> {
-    const { message, signature } = await this.signProof(
-      privateKeyHex,
-      domain,
-      chainId,
-      LOGIN_STATEMENT,
-    )
+  async login(key: string | Signer, domain: string, chainId = 1): Promise<AuthResponse> {
+    const { message, signature } = await this.signProof(key, domain, chainId, LOGIN_STATEMENT)
     return this.verify(message, signature)
   }
 
   /**
-   * SIWE proof-of-ownership of the address controlled by `privateKeyHex`, to
+   * SIWE proof-of-ownership of the address controlled by `key`, to
    * hand to `wallets.create` as its `message` + `signature`.
    *
    * The same handshake as {@link login} — fetch a single-use nonce, build an
@@ -410,22 +410,22 @@ export class AuthResource {
    * caller's existing session, and the two addresses may differ (a merchant may
    * register several payee wallets).
    *
-   * `privateKeyHex` must therefore be the key OF the address being added, not the
+   * `key` must therefore be the key OF the address being added, not the
    * session key — the gateway rejects a signature that does not recover to
    * `address` with 422.
    *
-   * @param privateKeyHex - 0x-prefixed or raw hex private key (32 bytes) of the
-   *   address being registered
+   * @param key - 0x-prefixed or raw hex private key (32 bytes) of the address being
+   *   registered, or a {@link Signer} for it
    * @param domain - host of the API server, e.g. "api.rail0.xyz"
    * @param chainId - chain id embedded in the message; same meaning and default
    *   as {@link login}
    */
   async proveAddress(
-    privateKeyHex: string,
+    key: string | Signer,
     domain: string,
     chainId = 1,
   ): Promise<{ message: string; signature: string }> {
-    return this.signProof(privateKeyHex, domain, chainId, WALLET_LINK_STATEMENT)
+    return this.signProof(key, domain, chainId, WALLET_LINK_STATEMENT)
   }
 
   /**
@@ -434,13 +434,16 @@ export class AuthResource {
    * default: see the notes on the constants above.
    */
   private async signProof(
-    privateKeyHex: string,
+    key: string | Signer,
     domain: string,
     chainId: number,
     statement: string,
   ): Promise<{ message: string; signature: string }> {
     // Before the nonce: a key that does not decode must not cost a request.
-    const address = addressFromPrivateKey(privateKeyHex)
+    const address =
+      typeof key === 'string'
+        ? addressFromPrivateKey(key)
+        : withChecksum(signerAddressOf(key).slice(2).toLowerCase())
     const { nonce } = await this.getNonce()
 
     // Strip port from domain — the API's siwe_domain is host-only (e.g. "localhost")
@@ -454,6 +457,8 @@ export class AuthResource {
       nonce,
       statement,
     })
-    return { message, signature: personalSign(privateKeyHex, message) }
+    const signature =
+      typeof key === 'string' ? personalSign(key, message) : await personalSignWith(key, message)
+    return { message, signature }
   }
 }
